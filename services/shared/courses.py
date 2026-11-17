@@ -23,12 +23,64 @@ def default_course_code() -> str:
     return str(load_courses_config().get("default_course_code") or "CS61A")
 
 
+# Courses instructors created in My Courses. The web app saves each one to
+# Firestore (course_configs/{code}) in the same shape as a courses.json entry;
+# load_instructor_courses() makes them visible to get_course().
+INSTRUCTOR_COURSES_COLLECTION = "course_configs"
+_instructor_courses: Dict[str, Dict[str, Any]] = {}
+
+
+def register_courses(configs: Dict[str, Dict[str, Any]]) -> None:
+    """Add course configs by code. courses.json entries always win."""
+    for code, course in (configs or {}).items():
+        key = str(code or "").strip().upper()
+        if key and isinstance(course, dict):
+            _instructor_courses[key] = course
+
+
+def load_instructor_courses(db) -> int:
+    """Register every instructor-created course from Firestore. Returns the count."""
+    configs = {doc.id: doc.to_dict() for doc in db.collection(INSTRUCTOR_COURSES_COLLECTION).stream()}
+    register_courses(configs)
+    return len(configs)
+
+
+def instructor_course_codes() -> set:
+    """Codes of the registered instructor-created courses (upper case).
+
+    A code that is also in courses.json is left out: courses.json wins in
+    get_course(), so that course is a sheet course, not an instructor one.
+    """
+    sheet_codes = {str(c).strip().upper() for c in (load_courses_config().get("courses") or {})}
+    return {code for code in _instructor_courses if code not in sheet_codes}
+
+
 def get_course(course_code: Optional[str]) -> Optional[Dict[str, Any]]:
     code = (course_code or "").strip().upper()
     if not code:
         return None
     courses = load_courses_config().get("courses") or {}
-    return courses.get(code)
+    return courses.get(code) or _instructor_courses.get(code)
+
+
+def assignment_types() -> List[Dict[str, Any]]:
+    """The assignment types instructor courses use (ids shared with CS61A, CS10, CS61C)."""
+    return list(load_courses_config().get("assignment_types") or [])
+
+
+def type_keywords(type_id: Optional[str]) -> List[str]:
+    """The shared keywords for a type ("homework" -> ["homework", "hw", ...])."""
+    needle = (type_id or "").strip().lower()
+    for entry in assignment_types():
+        if str(entry.get("id") or "").lower() == needle:
+            return list(entry.get("keywords") or [])
+    return []
+
+
+def matcher_keywords(matcher: Dict[str, Any]) -> List[str]:
+    """A matcher's words: its own "patterns" (course-specific, like CS61A's project
+    names) plus the shared keywords of the type named in "keywords_from"."""
+    return list(matcher.get("patterns") or []) + type_keywords(matcher.get("keywords_from"))
 
 
 def list_course_codes() -> List[str]:
@@ -62,7 +114,7 @@ def default_category_prefs(course_code: Optional[str] = None) -> Dict[str, bool]
 
 
 def _matcher_hits(name: str, matcher: Dict[str, Any]) -> bool:
-    patterns = [str(p).lower() for p in (matcher.get("patterns") or []) if p]
+    patterns = [str(p).lower() for p in matcher_keywords(matcher) if p]
     if not patterns:
         return False
     mode = str(matcher.get("match") or "prefix").lower()

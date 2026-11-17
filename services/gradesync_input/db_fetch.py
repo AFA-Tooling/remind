@@ -25,6 +25,8 @@ if str(SERVICES_DIR) not in sys.path:
 from shared import settings
 from shared.courses import (
     categorize_assignment,
+    instructor_course_codes,
+    load_instructor_courses,
     should_apply_project_early,
 )
 
@@ -178,6 +180,12 @@ def fetch_collection_docs(
     debug_print(debug, f"Fetched {len(rows)} docs from '{collection_name}'")
     return rows
 
+
+# The research study's data collection is finished, so the gate is OFF: reminders go
+# to every student who qualifies, in every course. load_study_access and
+# apply_study_gate are kept so it can be turned back on by setting this to True (and
+# STUDY_GATE_ENABLED in src/api/study/studyStatus.js, which gates signup and settings).
+STUDY_GATE_ENABLED = False
 
 STUDY_PARTICIPANTS_TABLE = "study_participants"
 STUDY_CONFIG_TABLE = "study_config"  # doc id per course_code, e.g. study_config/CS61A
@@ -427,12 +435,53 @@ def attach_deadlines_to_resources(
                 entry["release"] = matched.get("release")
 
 
+def _add_deadline_only_entries(
+    lookup: Dict[str, Dict[str, Dict[str, Any]]],
+    deadlines: DeadlineMap,
+    instructor_codes: set,
+    *,
+    debug: bool = False,
+) -> None:
+    """Give each deadline in an instructor-created course an entry if it has none."""
+    for course_code, mapping in deadlines.items():
+        if not course_code or course_code.strip().upper() not in instructor_codes:
+            continue
+        course_lookup = lookup.setdefault(course_code, {})
+        # A record is listed under its code and its name; add it once (by code
+        # when it has one) so a student is not reminded twice for one deadline.
+        covered: set = set()
+        keyed = list(mapping.get("code", {}).items()) + list(mapping.get("name", {}).items())
+        for key, record in keyed:
+            if id(record) in covered:
+                continue
+            covered.add(id(record))
+            if key in course_lookup:
+                continue
+            course_lookup[key] = {
+                "assignment_code": key,
+                "assignment_name": key,
+                "resources": [],
+                "deadline": None,
+                "release": None,
+                "course_code": course_code,
+            }
+            debug_print(debug, f"Added deadline-only entry '{key}' for instructor course {course_code}")
+
+
 def build_assignment_lookup(
     resource_rows: List[Dict[str, Any]],
     deadlines: DeadlineMap,
     *,
+    instructor_codes: Optional[set] = None,
     debug: bool = False,
 ) -> Dict[str, Dict[str, Dict[str, Any]]]:
+    """Build {course_code: {assignment_code: entry}} from resource rows, then attach deadlines.
+
+    instructor_codes: upper-case codes of instructor-created courses. Publishing
+    writes a resource row only for an assignment that has a link, so for these
+    courses every deadline also gets an entry (with no resources). Sheet courses
+    are built from resource rows alone, as before.
+    """
     lookup: Dict[str, Dict[str, Dict[str, Any]]] = {}
 
     for row in resource_rows:
@@ -491,6 +540,9 @@ def build_assignment_lookup(
                     "link": row.get("link"),
                 }
             )
+
+    if instructor_codes:
+        _add_deadline_only_entries(lookup, deadlines, instructor_codes, debug=debug)
 
     attach_deadlines_to_resources(lookup, deadlines, debug=debug)
     total_codes = sum(len(assignments) for assignments in lookup.values())
@@ -1097,6 +1149,11 @@ def gather_reminders(
     db: firestore.Client,
     args: argparse.Namespace,
 ) -> List[Dict[str, Any]]:
+    # Instructor-created courses: their types and settings, like courses.json entries.
+    try:
+        load_instructor_courses(db)
+    except Exception as error:  # an unreadable registry must not stop the other courses
+        print(f"⚠️  Could not load instructor-created courses: {error}")
     deadline_rows = fetch_collection_docs(db, args.deadlines_table, debug=args.debug)
     deadlines = load_deadlines_from_rows(deadline_rows, debug=args.debug)
     resource_rows = fetch_collection_docs(
@@ -1107,6 +1164,7 @@ def gather_reminders(
     assignment_lookup = build_assignment_lookup(
         resource_rows,
         deadlines,
+        instructor_codes=instructor_course_codes(),
         debug=args.debug,
     )
 
@@ -1173,6 +1231,9 @@ def apply_study_gate(
     THIS IS THE CRITICAL INVARIANT: only Group 1 (or everyone once access is opened)
     may receive notifications.
     """
+    if not STUDY_GATE_ENABLED:
+        print("🔓 Study gate is off: no reminders are filtered by study access.")
+        return reminders
     access_emails = load_study_access(db, debug=debug)
     allowed: List[Dict[str, Any]] = []
     gated_out = 0

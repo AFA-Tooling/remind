@@ -65,3 +65,42 @@ if __name__ == "__main__":
             print(f"FAIL {test.__name__}: {exc or 'assertion failed'}")
     print(f"\n{len(tests) - failures}/{len(tests)} passed")
     sys.exit(1 if failures else 0)
+
+
+def test_instructor_created_courses_type_items_like_any_course():
+    from shared.courses import (
+        _instructor_courses,
+        categorize_assignment,
+        default_category_prefs,
+        get_course,
+        register_courses,
+    )
+
+    config = {
+        "display_name": "CS 188",
+        "categories": [
+            {"id": "homework", "name": "Homework", "label": "Homework"},
+            {"id": "project", "name": "Project", "label": "Projects"},
+            {"id": "exam", "name": "Exam", "label": "Exams"},
+        ],
+        "matchers": [
+            {"category": "homework", "match": "exact", "patterns": ["problem set 1"]},
+            {"category": "project", "match": "exact", "patterns": ["robot arena"]},
+            {"category": "exam", "match": "exact", "patterns": ["final exam"]},
+        ],
+        "ingest_unmatched": "skip",
+        "reminder_unmatched": "homework",
+        "features": {},
+    }
+    try:
+        register_courses({"cs188": config})
+        assert get_course("CS188") is config
+        assert categorize_assignment("CS188", "Problem Set 1") == "Homework"
+        assert categorize_assignment("CS188", "Robot Arena") == "Project"
+        assert categorize_assignment("CS188", "Final Exam") == "Exam"
+        assert default_category_prefs("CS188") == {"homework": True, "project": True, "exam": True}
+        # courses.json always wins over a registered course with the same code.
+        register_courses({"CS61A": config})
+        assert get_course("CS61A")["display_name"] == "CS 61A"
+    finally:
+        _instructor_courses.clear()

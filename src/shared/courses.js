@@ -33,10 +33,69 @@ export function listCourseCodes() {
   return Object.keys(loadCoursesConfig().courses || {}).sort();
 }
 
+// Courses instructors created in My Courses, saved in Firestore
+// (course_configs/{code}) in the same shape as a courses.json entry.
+export const INSTRUCTOR_COURSES_COLLECTION = 'course_configs';
+const instructorCourses = new Map(); // code -> { course, loadedAt }
+const INSTRUCTOR_COURSE_TTL_MS = 60 * 1000;
+
+export function registerCourse(courseCode, course) {
+  const code = String(courseCode || '').trim().toUpperCase();
+  if (!code) return;
+  if (course) instructorCourses.set(code, { course, loadedAt: Date.now() });
+  else instructorCourses.delete(code);
+}
+
+/**
+ * Makes an instructor-created course visible to getCourse() before it is used.
+ * Courses in courses.json need nothing; others are read at most once a minute.
+ */
+export async function loadCourse(db, courseCode) {
+  const code = String(courseCode || '').trim().toUpperCase();
+  if (!code || loadCoursesConfig().courses?.[code]) return;
+  const cached = instructorCourses.get(code);
+  if (cached && Date.now() - cached.loadedAt < INSTRUCTOR_COURSE_TTL_MS) return;
+  try {
+    const snap = await db.collection(INSTRUCTOR_COURSES_COLLECTION).doc(code).get();
+    registerCourse(code, snap.exists ? snap.data() : null);
+  } catch (error) {
+    console.error(`Could not load course ${code}:`, error);
+  }
+}
+
 export function getCourse(courseCode) {
   const code = String(courseCode || '').trim().toUpperCase();
   if (!code) return null;
-  return loadCoursesConfig().courses?.[code] || null;
+  return loadCoursesConfig().courses?.[code] || instructorCourses.get(code)?.course || null;
+}
+
+/** The assignment types instructor courses use (ids shared with CS61A, CS10, CS61C). */
+export function assignmentTypes() {
+  return loadCoursesConfig().assignment_types || [];
+}
+
+// "lab" matches "Lab 4", "Labs" and "lab4", never "Labor Day".
+function typeWordPattern(word) {
+  const escaped = String(word).toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[^a-z])${escaped}(s|es)?($|[^a-z])`);
+}
+
+/**
+ * A valid type id: the one given (from the website reader or the instructor)
+ * or, failing that, the first type whose words begin a word of the title
+ * ("Problem Set 3" -> homework, "Midterm Exam" -> midterm), else "other".
+ */
+export function assignmentTypeFor(title, given) {
+  const types = assignmentTypes();
+  const wanted = String(given || '').trim().toLowerCase();
+  if (types.some(type => type.id === wanted)) return wanted;
+  const name = String(title || '').toLowerCase();
+  for (const type of types) {
+    if ((type.keywords || []).some(word => typeWordPattern(word).test(name))) {
+      return type.id;
+    }
+  }
+  return 'other';
 }
 
 export function defaultCategoryPrefs(courseCode) {

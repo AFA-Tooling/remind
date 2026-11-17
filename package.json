@@ -5,6 +5,7 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node src/server.js",
+    "sync:rosters": "node src/jobs/syncInstructorRosters.js",
     "test-server": "node src/server.js",
     "test": "node --test src"
   },

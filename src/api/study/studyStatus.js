@@ -13,6 +13,12 @@
 
 import { getDb } from '../firestore.js';
 
+// The research study's data collection is finished, so the gate is OFF: every
+// student may sign up, save settings and get reminders, in every course. The rules
+// below are kept so the gate can be turned back on by setting this to true (and
+// STUDY_GATE_ENABLED in services/gradesync_input/db_fetch.py, which gates reminders).
+export const STUDY_GATE_ENABLED = false;
+
 export const STUDY_PARTICIPANTS = 'study_participants';
 export const STUDY_CONFIG = 'study_config';
 
@@ -60,6 +66,10 @@ export async function getStudyConfig(db, courseCode) {
  * @param {string} email
  */
 export async function getStudyStatus(db, email) {
+  // Gate off: everyone has access (no lockout, no waitlist, signup and saving allowed).
+  if (!STUDY_GATE_ENABLED) {
+    return { consented: true, group: null, access_open: true, hasAccess: true, status: 'active', gate_enabled: false };
+  }
   const key = (email || '').trim().toLowerCase();
   if (!key) return deriveStatus({ consented: false, group: null, access_open: false });
 

@@ -3,6 +3,8 @@ import { verifyUserAuth } from '../auth/verifyUser.js';
 import { getStudyStatus } from '../study/studyStatus.js';
 import { LOCKOUT_MESSAGE } from '../study/messages.js';
 import { buildNewStudent, resolveCourseCode } from '../students/defaults.js';
+import { resolveAccountRole } from '../account/role.js';
+import { isApprovedInstructor } from '../account/instructorAccess.js';
 
 // Creates a minimal student document on first login (idempotent — no-op if already
 // exists, so a doc already created at consent time keeps its preferences).
@@ -26,6 +28,11 @@ export default async function handler(req, res) {
     }
 
     const db = getDb();
+    // Same check as GET /api/account/role: a saved role, or an existing students record.
+    const instructorApproved = isApprovedInstructor(authResult);
+    if (await resolveAccountRole(db, authResult.uid, loginEmail, { instructorApproved }) !== 'student') {
+      return res.status(403).json({ error: 'Student role required', code: 'STUDENT_ROLE_REQUIRED' });
+    }
 
     // Study-gating: don't create a student doc for non-consented users.
     const study = await getStudyStatus(db, loginEmail);
@@ -49,6 +56,10 @@ export default async function handler(req, res) {
     }
 
     const rosterSnap = await db.collection('class_roster').doc(loginEmail.toLowerCase()).get();
+    if (rosterSnap.exists) {
+      const { loadCourse } = await import('../../shared/courses.js');
+      await loadCourse(db, rosterSnap.data()?.course_code);
+    }
     const newStudent = buildNewStudent({
       email: loginEmail,
       displayName: display_name,

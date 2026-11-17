@@ -1,5 +1,15 @@
 {
   "default_course_code": "CS61A",
+  "assignment_types": [
+    { "id": "lab", "name": "Lab", "label": "Labs", "keywords": ["lab"] },
+    { "id": "homework", "name": "Homework", "label": "Homework", "keywords": ["homework", "hw", "problem set", "pset", "worksheet"] },
+    { "id": "quiz", "name": "Quiz", "label": "Quizzes", "keywords": ["quiz"] },
+    { "id": "project", "name": "Project", "label": "Projects", "keywords": ["project", "proj", "checkpoint", "milestone"] },
+    { "id": "midterm", "name": "Midterm", "label": "Midterms", "keywords": ["midterm"] },
+    { "id": "postterm", "name": "Postterm", "label": "Postterms", "keywords": ["postterm"] },
+    { "id": "exam", "name": "Exam", "label": "Exams", "keywords": ["final", "exam"] },
+    { "id": "other", "name": "Other", "label": "Other", "keywords": [] }
+  ],
   "courses": {
     "CS61A": {
       "display_name": "CS 61A",
@@ -14,13 +24,13 @@
         { "id": "project", "name": "Project", "label": "Projects" }
       ],
       "matchers": [
-        { "category": "lab", "match": "prefix", "patterns": ["lab"] },
-        { "category": "homework", "match": "prefix", "patterns": ["homework", "hw"] },
-        { "category": "midterm", "match": "prefix", "patterns": ["midterm"] },
+        { "category": "lab", "match": "prefix", "keywords_from": "lab" },
+        { "category": "homework", "match": "prefix", "keywords_from": "homework" },
+        { "category": "midterm", "match": "prefix", "keywords_from": "midterm" },
         {
           "category": "quiz",
           "match": "contains",
-          "patterns": ["quiz"],
+          "keywords_from": "quiz",
           "ingest": false
         },
         {
@@ -58,9 +68,9 @@
         { "id": "postterm", "name": "Postterm", "label": "Postterms" }
       ],
       "matchers": [
-        { "category": "project", "match": "prefix", "patterns": ["project"] },
-        { "category": "midterm", "match": "contains", "patterns": ["midterm"] },
-        { "category": "postterm", "match": "contains", "patterns": ["postterm"] }
+        { "category": "project", "match": "prefix", "keywords_from": "project" },
+        { "category": "midterm", "match": "contains", "keywords_from": "midterm" },
+        { "category": "postterm", "match": "contains", "keywords_from": "postterm" }
       ],
       "non_assignment_tabs": [
         "Labs",
@@ -91,9 +101,9 @@
         { "id": "project", "name": "Project", "label": "Projects" }
       ],
       "matchers": [
-        { "category": "lab", "match": "prefix", "patterns": ["lab"] },
-        { "category": "homework", "match": "prefix", "patterns": ["homework", "hw"] },
-        { "category": "project", "match": "prefix", "patterns": ["project"] }
+        { "category": "lab", "match": "prefix", "keywords_from": "lab" },
+        { "category": "homework", "match": "prefix", "keywords_from": "homework" },
+        { "category": "project", "match": "prefix", "keywords_from": "project" }
       ],
       "ingest_unmatched": "skip",
       "reminder_unmatched": "project",
