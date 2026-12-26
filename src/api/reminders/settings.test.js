@@ -268,3 +268,139 @@ test('non-array main_reminder_off is rejected', async () => {
   const res = await save(db, body({ main_reminder_off: { project: true } }));
   assert.equal(res.statusCode, 400);
 });
+
+// --- students in several courses --------------------------------------------
+
+/** Save as a student whose roster lists several courses. */
+async function saveMulti(db, reqBody, courseCodes = ['CS61A', 'CS61C']) {
+  const res = makeRes();
+  const deps = makeDeps(db, { courseCode: courseCodes[0] });
+  deps.syncStudentCourseFromRoster = async (_db, _email, existing) => ({
+    data: existing || {},
+    courseCode: courseCodes[0],
+    courseCodes,
+    onRoster: true,
+    patched: false,
+  });
+  await handler({ method: 'POST', body: reqBody }, res, deps);
+  return res;
+}
+
+test('several courses: shared settings keep every course\'s types and options', async () => {
+  const db = makeDb();
+  const res = await saveMulti(db, body({
+    category_prefs: { lab: true, homework: false, quiz: true, project: true, bogus: false },
+    release_reminder: false,
+    extra_reminder_days: { lab: [5], quiz: [0], bogus: [1] },
+    main_reminder_off: ['project', 'bogus'],
+  }));
+  assert.equal(res.statusCode, 200);
+  const s = stored(db);
+  assert.deepEqual(s.category_prefs, { lab: true, homework: false, quiz: true, project: true });
+  assert.equal(s.release_reminder, false, '61C has release reminders, so the shared box counts');
+  assert.deepEqual(s.extra_reminder_days, { other: [], lab: [5], homework: [], quiz: [0], project: [] });
+  assert.deepEqual(s.main_reminder_off, ['project']);
+});
+
+test('one course: an option that course lacks is still ignored', async () => {
+  const db = makeDb();
+  await save(db, body({ project_early_reminder: true }), { courseCode: 'CS61C' });
+  assert.equal('project_early_reminder' in stored(db), false);
+});
+
+test('several courses: an option only one of them has is saved', async () => {
+  const db = makeDb();
+  await saveMulti(db, body({ project_early_reminder: true }));
+  assert.equal(stored(db).project_early_reminder, true, '61A has the early-project option');
+});
+
+test('saves sync_all_courses; omitted leaves it untouched; non-boolean is rejected', async () => {
+  const db = makeDb();
+  await saveMulti(db, body({ sync_all_courses: false }));
+  assert.equal(stored(db).sync_all_courses, false);
+  await saveMulti(db, body());
+  assert.equal(stored(db).sync_all_courses, false, 'untouched when omitted');
+  const res = await saveMulti(db, body({ sync_all_courses: 'no' }));
+  assert.equal(res.statusCode, 400);
+});
+
+test('saves each course\'s own settings, cleaned to that course', async () => {
+  const db = makeDb();
+  await saveMulti(db, body({
+    sync_all_courses: false,
+    course_settings: {
+      cs61a: {
+        days_before: 1.6,
+        category_prefs: { lab: false, homework: true, quiz: true, project: true, postterm: true },
+        extra_reminder_days: { project: [3, 3, 9], other: [2] },
+        main_reminder_off: ['quiz'],
+        project_early_reminder: true,
+        release_reminder: false,
+      },
+      CS61C: {
+        days_before: 4,
+        category_prefs: { lab: true, homework: true, project: false, quiz: false },
+        extra_reminder_days: { quiz: [1] },
+        main_reminder_off: ['quiz', 'lab'],
+        project_early_reminder: true,
+        release_reminder: false,
+      },
+      BCOURSES: { days_before: 0, extra_reminder_days: { other: [1], lab: [2] }, main_reminder_off: ['other'] },
+      CS10: { days_before: 2 },
+    },
+  }));
+  const cs = stored(db).course_settings;
+  assert.deepEqual(Object.keys(cs).sort(), ['BCOURSES', 'CS61A', 'CS61C'], 'a course the student is not in is dropped');
+  assert.deepEqual(cs.CS61A, {
+    days_before_deadline: 2,
+    category_prefs: { lab: false, homework: true, quiz: true, project: true },
+    extra_reminder_days: { other: [2], lab: [], homework: [], quiz: [], project: [3] },
+    main_reminder_off: ['quiz'],
+    project_early_reminder: true,
+    release_reminder: false,
+  });
+  assert.deepEqual(cs.CS61C.category_prefs, { lab: true, homework: true, project: false });
+  assert.deepEqual(cs.CS61C.main_reminder_off, ['lab'], 'quiz is not a 61C type');
+  assert.equal('project_early_reminder' in cs.CS61C, false, '61C has no early-project option');
+  assert.equal(cs.CS61C.release_reminder, false);
+  assert.deepEqual(cs.BCOURSES, {
+    days_before_deadline: 0,
+    extra_reminder_days: { other: [1] },
+    main_reminder_off: ['other'],
+  });
+});
+
+test('per-course save leaves the shared settings as sent', async () => {
+  const db = makeDb();
+  await saveMulti(db, body({ days_before: 3, course_settings: { CS61A: { days_before: 0 } } }));
+  assert.equal(stored(db).days_before_deadline, 3);
+  assert.equal(stored(db).course_settings.CS61A.days_before_deadline, 0);
+});
+
+test('a course entry without days falls back to the shared slider', async () => {
+  const db = makeDb();
+  await saveMulti(db, body({ days_before: 4, course_settings: { CS61C: {} } }));
+  assert.equal(stored(db).course_settings.CS61C.days_before_deadline, 4);
+});
+
+test('saving one course\'s settings keeps another course\'s stored ones', async () => {
+  const db = makeDb();
+  await saveMulti(db, body({ course_settings: { CS61A: { days_before: 1 }, CS61C: { days_before: 5 } } }));
+  await saveMulti(db, body({ course_settings: { CS61A: { days_before: 2 } } }));
+  assert.equal(stored(db).course_settings.CS61A.days_before_deadline, 2);
+  assert.equal(stored(db).course_settings.CS61C.days_before_deadline, 5);
+});
+
+test('re-saving a course clears extras it no longer has (nested merge does not keep them)', async () => {
+  const db = makeDb();
+  await saveMulti(db, body({ course_settings: { CS61A: { extra_reminder_days: { lab: [4] } } } }));
+  await saveMulti(db, body({ course_settings: { CS61A: { extra_reminder_days: {} } } }));
+  assert.deepEqual(stored(db).course_settings.CS61A.extra_reminder_days.lab, []);
+});
+
+test('non-object course_settings is rejected, nothing written', async () => {
+  const db = makeDb();
+  const res = await saveMulti(db, body({ course_settings: ['CS61A'] }));
+  assert.equal(res.statusCode, 400);
+  assert.equal(db._writes.length, 0);
+});

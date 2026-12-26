@@ -179,3 +179,85 @@ test('returns main_reminder_off, cleaned; [] when never saved', async () => {
   res = await load(makeDb({ students: { [CALLER]: { days_before_deadline: 3 } } }));
   assert.deepEqual(res.body.data.main_reminder_off, []);
 });
+
+// --- students in several courses --------------------------------------------
+
+async function loadMulti(db, courseCodes = ['CS61A', 'CS61C']) {
+  const res = makeRes();
+  const deps = makeDeps(db, { courseCode: courseCodes[0] });
+  deps.syncStudentCourseFromRoster = async (_db, _email, existing) => ({
+    data: existing || {},
+    courseCode: courseCodes[0],
+    courseCodes,
+    onRoster: true,
+    patched: false,
+  });
+  await handler({ method: 'GET' }, res, deps);
+  return res;
+}
+
+test('several courses: returns every course, and shared settings over all their types', async () => {
+  const db = makeDb({ students: { [CALLER]: {
+    email: CALLER, days_before_deadline: 2,
+    category_prefs: { homework: false },
+    extra_reminder_days: { quiz: [1], lab: [4] },
+    main_reminder_off: ['project', 'postterm'],
+  } } });
+  const { body } = await loadMulti(db);
+  const d = body.data;
+  assert.deepEqual(d.course_codes, ['CS61A', 'CS61C']);
+  assert.deepEqual(d.courses.map((c) => c.course_code), ['CS61A', 'CS61C']);
+  assert.equal(d.sync_all_courses, true, 'synced unless explicitly false');
+  assert.deepEqual(d.category_prefs, { lab: true, homework: false, quiz: true, project: true });
+  assert.deepEqual(d.extra_reminder_days, { other: [], lab: [4], homework: [], quiz: [1], project: [] });
+  assert.deepEqual(d.main_reminder_off, ['project']);
+  assert.deepEqual(d.course_settings, {});
+});
+
+test('returns saved per-course settings (cleaned) and the unticked box', async () => {
+  const db = makeDb({ students: { [CALLER]: {
+    email: CALLER, days_before_deadline: 3, sync_all_courses: false,
+    course_settings: {
+      CS61C: { days_before_deadline: 1, category_prefs: { lab: false, quiz: false },
+        extra_reminder_days: { lab: [2], quiz: [3] }, main_reminder_off: ['lab'] },
+      BCOURSES: { days_before_deadline: 0, extra_reminder_days: { other: [5] } },
+      CS10: { days_before_deadline: 4 },
+    },
+  } } });
+  const d = (await loadMulti(db)).body.data;
+  assert.equal(d.sync_all_courses, false);
+  assert.deepEqual(Object.keys(d.course_settings).sort(), ['BCOURSES', 'CS61C']);
+  assert.deepEqual(d.course_settings.CS61C.category_prefs, { lab: false, homework: false, project: false });
+  assert.deepEqual(d.course_settings.CS61C.extra_reminder_days, { other: [], lab: [2], homework: [], project: [] });
+  assert.equal(d.course_settings.CS61C.days_before_deadline, 1);
+  assert.deepEqual(d.course_settings.BCOURSES.extra_reminder_days, { other: [5] });
+});
+
+test('one course: response shape unchanged apart from the new fields', async () => {
+  const db = makeDb({ students: { [CALLER]: { email: CALLER, course_code: 'CS61A', sync_all_courses: false } } });
+  const d = (await load(db)).body.data;
+  assert.deepEqual(d.course_codes, ['CS61A']);
+  assert.deepEqual(d.course_settings, {}, 'per-course settings are never returned for one course');
+  assert.deepEqual(d.extra_reminder_days, EMPTY_CS61A);
+});
+
+test('save then load round trip for per-course settings', async () => {
+  const db = makeDb({ students: { [CALLER]: { email: CALLER } } });
+  const courseCodes = ['CS61A', 'CS61C'];
+  const res = makeRes();
+  const deps = makeDeps(db, { courseCode: 'CS61A' });
+  deps.syncStudentCourseFromRoster = async (_db, _email, existing) => ({
+    data: existing || {}, courseCode: 'CS61A', courseCodes, onRoster: true, patched: false,
+  });
+  await saveHandler({ method: 'POST', body: {
+    channels: { email: true }, days_before: 3,
+    sync_all_courses: false,
+    course_settings: { CS61C: { days_before: 5, extra_reminder_days: { project: [0] }, main_reminder_off: ['lab'] } },
+  } }, res, deps);
+  assert.equal(res.statusCode, 200);
+  const d = (await loadMulti(db, courseCodes)).body.data;
+  assert.equal(d.sync_all_courses, false);
+  assert.equal(d.course_settings.CS61C.days_before_deadline, 5);
+  assert.deepEqual(d.course_settings.CS61C.extra_reminder_days.project, [0]);
+  assert.deepEqual(d.course_settings.CS61C.main_reminder_off, ['lab']);
+});

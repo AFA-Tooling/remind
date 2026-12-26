@@ -1,6 +1,7 @@
 """Behavior-preserving tests for courses.json categorization (CS61A)."""
 
 from shared.courses import (
+    BCOURSES_SETTINGS_KEY,
     categorize_assignment,
     default_category_prefs,
     default_course_code,
@@ -8,6 +9,8 @@ from shared.courses import (
     should_apply_project_early,
     student_course_codes,
     student_course_prefs,
+    student_settings_for,
+    uses_per_course_settings,
 )
 
 ALL_ON_61A = {"lab": True, "homework": True, "quiz": True, "project": True}
@@ -156,3 +159,47 @@ def test_midterms_get_no_reminders_and_no_ui_row():
     # Still matched as Midterm (not reminder_unmatched -> Project).
     assert categorize_assignment("CS61A", "Midterm 1", mode="reminder") == "Midterm"
     assert categorize_assignment("CS10", "Midterm 1", mode="reminder") == "Midterm"
+
+
+# --- per-course settings ------------------------------------------------------
+
+TWO_COURSES = {"course_codes": ["CS61A", "CS61C"], "days_before_deadline": 3}
+
+
+def test_per_course_settings_only_when_unsynced_with_two_or_more_courses():
+    assert not uses_per_course_settings({**TWO_COURSES})
+    assert not uses_per_course_settings({**TWO_COURSES, "sync_all_courses": True})
+    assert uses_per_course_settings({**TWO_COURSES, "sync_all_courses": False})
+    assert not uses_per_course_settings({"course_codes": ["CS61A"], "sync_all_courses": False})
+    assert not uses_per_course_settings({"course_code": "CS61A", "sync_all_courses": False})
+
+
+def test_student_settings_for_overlays_only_setting_fields():
+    student = {**TWO_COURSES, "email": "a@b.edu", "sync_all_courses": False, "course_settings": {
+        "CS61C": {"days_before_deadline": 1, "category_prefs": {"lab": False}, "email": "evil@x.com"},
+    }}
+    view = student_settings_for(student, "cs61c")
+    assert view["days_before_deadline"] == 1
+    assert view["category_prefs"] == {"lab": False}
+    assert view["email"] == "a@b.edu", "only reminder settings can be overridden"
+    assert student["days_before_deadline"] == 3, "the student doc itself is not changed"
+    # No entry for 61A: the shared settings.
+    assert student_settings_for(student, "CS61A") is student
+
+
+def test_student_settings_for_bcourses_key():
+    student = {**TWO_COURSES, "sync_all_courses": False,
+               "course_settings": {BCOURSES_SETTINGS_KEY: {"days_before_deadline": 0}}}
+    assert student_settings_for(student, BCOURSES_SETTINGS_KEY)["days_before_deadline"] == 0
+
+
+def test_student_course_prefs_uses_per_course_settings():
+    student = {**TWO_COURSES, "category_prefs": {"lab": False}, "sync_all_courses": False,
+               "course_settings": {"CS61C": {"category_prefs": {"lab": True, "homework": False},
+                                             "release_reminder": False}}}
+    assert student_course_prefs(student, "CS61C") == {
+        "category_prefs": {"lab": True, "homework": False, "project": True},
+        "project_early_reminder": False,
+        "release_reminder": False,
+    }
+    assert student_course_prefs(student, "CS61A")["category_prefs"]["lab"] is False
