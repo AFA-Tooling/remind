@@ -77,6 +77,29 @@ test('sorts the student\'s own deadlines ascending by due date', async () => {
   assert.deepEqual(result.data.map(d => d.assignment_name), ['Earlier', 'Later']);
 });
 
+test('a student in several courses sees every one of their courses, sorted together', async () => {
+  const db = makeDb({
+    students: { 's@berkeley.edu': { course_code: 'CS61A', course_codes: ['CS61A', 'CS61C'] } },
+    deadlines: {
+      hog: { course_code: 'CS61A', assignment_name: 'Hog', due: '2026-09-17T23:59:59' },
+      lab2_c: { course_code: 'CS61C', assignment_name: 'Lab 2', due: '2026-09-15T23:59:59' },
+      wordle: { course_code: 'CS10', assignment_name: 'Wordle', due: '2026-09-16T23:59:59' },
+    },
+  });
+  const result = await getStudentDeadlines(db, 's@berkeley.edu');
+  assert.equal(result.enrolled, true);
+  assert.deepEqual(result.data.map(d => d.assignment_name), ['Lab 2', 'Hog']);
+});
+
+test('an empty course list means no courses, even with a stale legacy course_code', async () => {
+  const db = makeDb({
+    students: { 's@berkeley.edu': { course_code: 'CS61A', course_codes: [] } },
+    deadlines: { hog: { course_code: 'CS61A', assignment_name: 'Hog', due: '2026-09-17T23:59:59' } },
+  });
+  const result = await getStudentDeadlines(db, 's@berkeley.edu');
+  assert.deepEqual(result, { enrolled: false, data: [] });
+});
+
 test('a deadline missing a due date sorts first rather than crashing', async () => {
   const db = makeDb({
     students: { 's@berkeley.edu': { course_code: 'CS61A' } },

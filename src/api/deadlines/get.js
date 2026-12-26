@@ -1,29 +1,44 @@
 import { getDb } from '../firestore.js';
 import { verifyUserAuth } from '../auth/verifyUser.js';
+import { studentCourseCodes } from '../../shared/courses.js';
 
 /**
- * Enrollment (and which course's deadlines to show) comes from the student's
- * own course_code — the same authoritative field every other route uses
- * (reminders/get.js, students/defaults.js). Previously this checked
- * assignment_submissions for /any/ row and then returned every deadline in
- * the whole collection with no course filter at all, so every student saw
- * every course's assignments mixed together.
+ * Enrollment (and which courses' deadlines to show) comes from the student's
+ * own courses — course_codes, or the legacy single course_code for students
+ * who haven't synced yet (studentCourseCodes reads both), the same fields the
+ * daily reminder job uses. A student in several courses sees every one of
+ * their courses' deadlines, matching the reminders they get. Previously this
+ * checked assignment_submissions for /any/ row and then returned every
+ * deadline in the whole collection with no course filter at all, so every
+ * student saw every course's assignments mixed together.
  *
  * Takes `db` rather than calling getDb() itself so it's testable against a
  * fake Firestore without touching the real one.
  */
 export async function getStudentDeadlines(db, userEmail) {
   const studentDoc = await db.collection('students').doc(userEmail).get();
-  const courseCode = studentDoc.exists ? studentDoc.data()?.course_code : null;
+  const student = studentDoc.exists ? studentDoc.data() : null;
+  const codes = student ? studentCourseCodes(student) : [];
+  // Deadlines store the code as written; keep the legacy value as-is too in
+  // case it isn't upper case.
+  const legacy = String(student?.course_code || '').trim();
+  if (legacy && codes.includes(legacy.toUpperCase()) && !codes.includes(legacy)) codes.push(legacy);
 
-  if (!courseCode) {
+  if (!codes.length) {
     return { enrolled: false, data: [] };
   }
 
-  const snapshot = await db.collection('deadlines')
-    .where('course_code', '==', courseCode)
-    .get();
-  const deadlines = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+  const snapshots = await Promise.all(codes.map(code =>
+    db.collection('deadlines').where('course_code', '==', code).get()));
+  const seen = new Set();
+  const deadlines = [];
+  for (const snapshot of snapshots) {
+    for (const doc of snapshot.docs) {
+      if (seen.has(doc.id)) continue;
+      seen.add(doc.id);
+      deadlines.push({ id: doc.id, ...doc.data() });
+    }
+  }
 
   deadlines.sort((a, b) => {
     const da = a.due ? new Date(a.due) : new Date(0);

@@ -61,6 +61,73 @@ def default_category_prefs(course_code: Optional[str] = None) -> Dict[str, bool]
     return prefs
 
 
+def merge_category_prefs(course_code: Optional[str], existing: Any) -> Dict[str, bool]:
+    """Saved prefs reshaped onto the course's category set (mirrors mergeCategoryPrefs in courses.js).
+
+    Keys the course doesn't have are dropped; categories with no saved value are on.
+    """
+    saved = existing if isinstance(existing, dict) else {}
+    return {cat_id: saved.get(cat_id) is not False for cat_id in default_category_prefs(course_code)}
+
+
+# ---------------------------------------------------------------------------
+# Reading a student's courses and their reminder settings.
+#
+# Student docs are moving from one course per student to several:
+#
+#   old shape:  course_code: "CS61A"
+#   new shape:  course_codes: ["CS61A", "CS61C"]   (course_code is still kept,
+#                                                  set to one of the courses)
+#
+# Reminder settings stay a single set per student (category_prefs,
+# project_early_reminder, release_reminder at the top level of the doc) and
+# apply to every course they're in. There is no per-course settings UI.
+#
+# Production holds the old shape until every student has synced, so readers go
+# through these helpers, which accept both. Mirrored in src/shared/courses.js -
+# keep the two in sync.
+# ---------------------------------------------------------------------------
+
+
+def _normalize_code(code: Any) -> str:
+    return str(code or "").strip().upper()
+
+
+def student_course_codes(student: Dict[str, Any]) -> List[str]:
+    """Every course the student is enrolled in, normalized and de-duplicated.
+
+    The new `course_codes` list wins whenever it exists, even if empty, so a
+    stale legacy `course_code` can't re-enroll a student who was removed from
+    every course. Without the list, falls back to the legacy single `course_code`.
+    """
+    codes = student.get("course_codes")
+    if not isinstance(codes, list):
+        codes = [student.get("course_code")]
+    result: List[str] = []
+    for code in codes:
+        normalized = _normalize_code(code)
+        if normalized and normalized not in result:
+            result.append(normalized)
+    return result
+
+
+def student_course_prefs(student: Dict[str, Any], course_code: Optional[str]) -> Dict[str, Any]:
+    """The student's reminder settings, applied to one of their courses.
+
+    Every course uses the same settings. Category prefs are reshaped onto this
+    course's categories: a category the student turned off stays off wherever
+    it exists, and a category their settings don't mention is on. Release
+    reminders are on unless explicitly False, early reminders only if True:
+    the rules the reminder pipeline has always used.
+    """
+    code = _normalize_code(course_code)
+    return {
+        "category_prefs": merge_category_prefs(code, student.get("category_prefs")),
+        "project_early_reminder": student.get("project_early_reminder") is True,
+        "release_reminder": student.get("release_reminder") is not False,
+    }
+
+
 def _matcher_hits(name: str, matcher: Dict[str, Any]) -> bool:
     patterns = [str(p).lower() for p in (matcher.get("patterns") or []) if p]
     if not patterns:

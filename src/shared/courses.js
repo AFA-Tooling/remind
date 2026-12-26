@@ -63,6 +63,60 @@ export function mergeCategoryPrefs(courseCode, existingPrefs) {
   return merged;
 }
 
+// ---------------------------------------------------------------------------
+// Reading a student's courses and their reminder settings.
+//
+// Student docs are moving from one course per student to several:
+//
+//   old shape:  course_code: "CS61A"
+//   new shape:  course_codes: ["CS61A", "CS61C"]   (course_code is still kept,
+//                                                  set to one of the courses)
+//
+// Reminder settings stay a single set per student (category_prefs,
+// project_early_reminder, release_reminder at the top level of the doc) and
+// apply to every course they're in. There is no per-course settings UI.
+//
+// Production holds the old shape until every student has synced, so readers go
+// through these helpers, which accept both. Mirrors services/shared/courses.py -
+// keep the two in sync.
+// ---------------------------------------------------------------------------
+
+function normalizeCode(code) {
+  return String(code || '').trim().toUpperCase();
+}
+
+/**
+ * Every course the student is enrolled in, normalized and de-duplicated.
+ * The new `course_codes` list wins whenever it exists, even if empty, so a
+ * stale legacy `course_code` can't re-enroll a student removed from every
+ * course. Without the list, falls back to the legacy single `course_code`.
+ */
+export function studentCourseCodes(student) {
+  const s = student || {};
+  const codes = Array.isArray(s.course_codes) ? s.course_codes : [s.course_code];
+  const result = [];
+  for (const code of codes) {
+    const normalized = normalizeCode(code);
+    if (normalized && !result.includes(normalized)) result.push(normalized);
+  }
+  return result;
+}
+
+/**
+ * The student's reminder settings, applied to one of their courses. Every
+ * course uses the same settings; category prefs are reshaped onto this
+ * course's categories (off stays off where the category exists, anything
+ * unmentioned is on).
+ */
+export function studentCoursePrefs(student, courseCode) {
+  const s = student || {};
+  return {
+    category_prefs: mergeCategoryPrefs(normalizeCode(courseCode), s.category_prefs),
+    project_early_reminder: s.project_early_reminder === true,
+    release_reminder: s.release_reminder !== false,
+  };
+}
+
 /**
  * Keep only category keys that belong to the course.
  */
