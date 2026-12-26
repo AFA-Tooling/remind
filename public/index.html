@@ -168,6 +168,25 @@
               </label>
             </li>
           </ul>
+
+          <div class="divider" style="margin-top: 24px;"><span class="pill">Google Calendar</span></div>
+          <div style="padding:14px 16px; border:1px solid var(--line); border-radius:12px;">
+            <p style="font-size:13px; color:var(--muted); margin:0 0 12px;">
+              Sync upcoming assignments as Google Tasks with their due dates. Tasks appear in Google Calendar.
+            </p>
+            <div id="google-tasks-not-connected">
+              <button id="google-tasks-connect-btn" class="btn btn--primary" type="button">Connect Google Calendar</button>
+            </div>
+            <div id="google-tasks-connected" style="display:none;">
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <span style="color:var(--olive); font-size:13px; font-weight:600;">Google Calendar connected</span>
+                <button id="google-tasks-sync-btn" class="btn btn--outline" type="button" style="font-size:13px; padding:6px 14px;">Sync Now</button>
+                <button id="google-tasks-disconnect-btn" type="button" style="background:none; border:none; color:#c0392b; font-size:13px; cursor:pointer; text-decoration:underline;">Disconnect</button>
+              </div>
+            </div>
+            <div id="google-tasks-status" role="status" aria-live="polite" style="font-size:12px; margin-top:8px; color:var(--muted);"></div>
+            <p style="font-size:11px; color:var(--muted); margin:8px 0 0;">Disconnecting stops future syncing. Tasks already created in Google will remain there.</p>
+          </div>
         </div>
 
         <!-- Right column -->
@@ -189,6 +208,27 @@
           <p id="days-zero-note" style="display:none; font-size:12px; color:var(--muted); margin-top:6px;">
             Setting 0 days will remind you on the day the assignment is due.
           </p>
+
+          <!-- Extra reminder days per assignment type. The slider stays the main
+               reminder; this grid only adds days on top of it. -->
+          <details id="extra-reminders" class="extra-reminders">
+            <summary>Advanced options</summary>
+            <p class="extra-reminders-help">
+              Want more than one reminder? Tick extra days for each assignment type.
+              The <span class="extra-locked-key">highlighted</span> column is your main reminder from the slider above;
+              untick it to skip that reminder for a type.
+            </p>
+            <div class="extra-grid-wrap">
+              <table class="extra-grid" id="extra-grid">
+                <!-- Rendered by renderExtraReminderGrid() -->
+              </table>
+            </div>
+            <!-- Inside <details>, so it folds away with the grid. Saves the whole
+                 form, same as the main Save Settings button. -->
+            <div class="extra-save-row">
+              <button type="button" id="extra-save-btn" class="btn btn--primary btn-small">Save</button>
+            </div>
+          </details>
 
           <!-- Course assignment types (revealed for students on the roster) -->
           <div id="course-categories-section" style="display: none; margin-top: 28px;">
@@ -358,7 +398,122 @@
     });
     rng.addEventListener('input', () => {
       updateDaysNote(Number(rng.value));
+      refreshExtraReminderGrid();
     });
+    num.addEventListener('input', () => refreshExtraReminderGrid());
+
+    // --- Advanced options: extra reminder days ---
+    // The slider is the main reminder; this grid only ADDS days on top of it.
+    // extraDays mirrors extra_reminder_days in Firestore, e.g. {project: [1]}.
+    // The slider's day shows as a highlighted column, ticked in every row unless
+    // the student unticked it for that type (mainOff mirrors main_reminder_off,
+    // e.g. ['project']; it follows the slider). The slider day is never written
+    // into extraDays, so a ticked extra survives the slider moving onto it and away.
+    const OTHER_EXTRA_KEY = 'other';
+    const EXTRA_DAY_COLUMNS = [0, 1, 2, 3, 4, 5];
+    const extraGrid = document.getElementById('extra-grid');
+    let extraDays = {};
+    let mainOff = new Set();
+    let extraRows = [{ id: OTHER_EXTRA_KEY, label: 'Other / bCourses' }];
+    // Only send extra_reminder_days once the saved value has loaded or the
+    // student has changed the grid — otherwise a failed load would wipe it.
+    let extraDaysReady = false;
+
+    function escText(str) {
+      return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function dayLabel(d) {
+      return d === 0 ? 'Due day' : `${d} day${d === 1 ? '' : 's'} before`;
+    }
+
+    function renderExtraReminderGrid() {
+      const head = `<thead><tr>
+        <th scope="col"><span class="sr-only">Assignment type</span></th>
+        ${EXTRA_DAY_COLUMNS.map((d) =>
+          `<th scope="col" data-day="${d}">${d === 0 ? 'Due day' : d}</th>`).join('')}
+      </tr></thead>`;
+      const body = extraRows.map((row) => {
+        const id = escText(row.id);
+        const label = escText(row.label);
+        const cells = EXTRA_DAY_COLUMNS.map((d) => `<td data-day="${d}">
+          <label>
+            <input type="checkbox" data-extra-type="${id}" data-day="${d}"
+              aria-label="${label}: ${dayLabel(d)}" />
+            <span class="dot" aria-hidden="true"></span>
+          </label>
+        </td>`).join('');
+        return `<tr data-extra-type="${id}"><th scope="row">${label}</th>${cells}</tr>`;
+      }).join('');
+      extraGrid.innerHTML = `${head}<tbody>${body}</tbody>`;
+      refreshExtraReminderGrid();
+    }
+
+    // Re-apply locked column (slider day) and greyed rows (type switched off)
+    // without rebuilding the table.
+    function refreshExtraReminderGrid() {
+      const locked = Math.min(5, Math.max(0, Number(num.value)));
+      extraGrid.querySelectorAll('th[data-day], td[data-day]').forEach((cell) => {
+        cell.classList.toggle('is-locked', Number(cell.dataset.day) === locked);
+      });
+      extraGrid.querySelectorAll('tbody tr').forEach((tr) => {
+        const type = tr.dataset.extraType;
+        // "Send reminders for" checkbox; "other" has none and is never off.
+        const typeBox = document.getElementById(`cat-${type}`);
+        const off = !!typeBox && !typeBox.checked;
+        tr.classList.toggle('is-off', off);
+        tr.querySelectorAll('input[data-day]').forEach((input) => {
+          const d = Number(input.dataset.day);
+          const isLocked = d === locked;
+          input.checked = isLocked ? !mainOff.has(type) : (extraDays[type] || []).includes(d);
+          input.disabled = off;
+        });
+      });
+    }
+
+    // Rows follow the same course the "Send reminders for" list shows.
+    function loadExtraReminderGrid(data) {
+      const categories = data.on_roster && data.course ? (data.course.categories || []) : [];
+      extraRows = [
+        ...categories.map((cat) => ({ id: cat.id, label: cat.label || cat.id })),
+        { id: OTHER_EXTRA_KEY, label: 'Other / bCourses' },
+      ];
+      mainOff = new Set(Array.isArray(data.main_reminder_off) ? data.main_reminder_off : []);
+      const saved = data.extra_reminder_days;
+      extraDays = {};
+      if (saved && typeof saved === 'object') {
+        for (const [type, days] of Object.entries(saved)) {
+          if (Array.isArray(days)) extraDays[type] = days.slice();
+        }
+        extraDaysReady = true;
+      }
+      renderExtraReminderGrid();
+    }
+
+    extraGrid.addEventListener('change', (e) => {
+      const input = e.target.closest('input[data-extra-type]');
+      if (!input) return;
+      const type = input.dataset.extraType;
+      const d = Number(input.dataset.day);
+      extraDaysReady = true;
+      // Highlighted (slider) column toggles the main reminder for this type.
+      if (input.closest('td').classList.contains('is-locked')) {
+        if (input.checked) mainOff.delete(type); else mainOff.add(type);
+        return;
+      }
+      const days = new Set(extraDays[type] || []);
+      if (input.checked) days.add(d); else days.delete(d);
+      extraDays[type] = [...days].sort((a, b) => b - a);
+      extraDaysReady = true;
+    });
+
+    // Ticking/unticking a type under "Send reminders for" greys its grid row.
+    document.getElementById('course-category-list')
+      .addEventListener('change', () => refreshExtraReminderGrid());
+
+    // Before settings load (or for brand-new students) show just the "Other" row.
+    renderExtraReminderGrid();
 
     // --- Toggle Fields ---
     function bindToggle(checkboxId, fieldId, extraIds = []) {
@@ -493,6 +648,12 @@
         if (releaseReminder) payload.release_reminder = releaseReminder.checked;
       }
 
+      // Advanced options grid. Omitted → server leaves stored extras untouched.
+      if (extraDaysReady) {
+        payload.extra_reminder_days = extraDays;
+        payload.main_reminder_off = [...mainOff];
+      }
+
       return payload;
     }
 
@@ -554,22 +715,28 @@
       features.innerHTML = rows.join('');
     }
 
-    mainCtaBtn.addEventListener('click', async function (e) {
+    // Two buttons save the same full settings form: the main one at the bottom
+    // and a shortcut inside "Advanced options" (easy to miss the bottom one).
+    const extraSaveBtn = document.getElementById('extra-save-btn');
+    const saveButtons = [mainCtaBtn, extraSaveBtn].filter(Boolean);
+
+    async function saveSettings(e) {
       e.preventDefault();
       if (!window.auth || !window.auth.user) {
         window.location.href = './login.html';
         return;
       }
-      if (mainCtaBtn.disabled) return;
+      const clickedBtn = e.currentTarget;
+      if (saveButtons.some((btn) => btn.disabled)) return;
 
       let payload;
       try {
         payload = await collectSettingsPayload();
       } catch (e) { return; }
 
-      const originalLabel = mainCtaBtn.textContent;
-      mainCtaBtn.disabled = true;
-      mainCtaBtn.textContent = 'Saving...';
+      const originalLabel = clickedBtn.textContent;
+      saveButtons.forEach((btn) => { btn.disabled = true; });
+      clickedBtn.textContent = 'Saving...';
 
       try {
         const email = window.auth?.user?.email;
@@ -603,10 +770,11 @@
         console.error(err);
         showMessage('Error saving settings. Please try again.', 'Error');
       } finally {
-        mainCtaBtn.disabled = false;
-        mainCtaBtn.textContent = originalLabel;
+        saveButtons.forEach((btn) => { btn.disabled = false; });
+        clickedBtn.textContent = originalLabel;
       }
-    });
+    }
+    saveButtons.forEach((btn) => btn.addEventListener('click', saveSettings));
 
     document.getElementById('success-ok-btn').addEventListener('click', function () {
       document.getElementById('success-modal').style.display = 'none';
@@ -684,6 +852,150 @@
 
     // --- Auth Logic & Data Population ---
     (function () {
+      let googleTasksConnected = false;
+      let googleTasksSyncing = false;
+      let googleTasksSyncRequested = false;
+      let calendarAssignmentsLoaded = false;
+      let calendarAssignments = [];
+
+      function updateGoogleTasksUI(connected) {
+        googleTasksConnected = connected;
+        document.getElementById('google-tasks-not-connected').style.display = connected ? 'none' : 'block';
+        document.getElementById('google-tasks-connected').style.display = connected ? 'block' : 'none';
+        if (connected) syncGoogleTasks();
+      }
+
+      async function checkGoogleTasksConnection() {
+        const status = document.getElementById('google-tasks-status');
+        try {
+          const token = await window.auth?.getToken();
+          const response = await fetch('/api/google-calendar/status', {
+            headers: token ? { 'Authorization': 'Be' + 'arer ' + token } : {},
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || 'Could not check Google Tasks connection');
+          updateGoogleTasksUI(!!result.connected);
+        } catch (error) {
+          status.textContent = error.message || 'Could not check Google Tasks connection.';
+          status.style.color = '#c0392b';
+        }
+      }
+
+      async function syncGoogleTasks() {
+        if (!googleTasksConnected || !calendarAssignmentsLoaded) return;
+        if (googleTasksSyncing) {
+          googleTasksSyncRequested = true;
+          return;
+        }
+
+        googleTasksSyncing = true;
+        const button = document.getElementById('google-tasks-sync-btn');
+        const status = document.getElementById('google-tasks-status');
+        do {
+          googleTasksSyncRequested = false;
+          button.disabled = true;
+          button.textContent = 'Syncing...';
+          status.textContent = 'Syncing upcoming assignments to Google Tasks...';
+          status.style.color = 'var(--muted)';
+          try {
+            const token = await window.auth?.getToken();
+            const assignments = calendarAssignments.map(assignment => ({
+              assignment_name: assignment.assignment_name || 'Untitled',
+              course_code: assignment.course_code || '',
+              due: assignment.due || null,
+              source: assignment.source,
+              html_url: assignment.html_url || '',
+            }));
+            const response = await fetch('/api/google-calendar/sync', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(token ? { 'Authorization': 'Be' + 'arer ' + token } : {}),
+              },
+              body: JSON.stringify({ assignments }),
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.details || result.error || 'Google Tasks sync failed');
+            status.textContent = `Synced to Google Tasks: ${result.created} created, ${result.updated} updated, ${result.unchanged} unchanged${result.skippedWithoutDueDate ? `, ${result.skippedWithoutDueDate} without a due date` : ''}.`;
+            status.style.color = 'var(--olive)';
+          } catch (error) {
+            status.textContent = error.message || 'Google Tasks sync failed. Please try again.';
+            status.style.color = '#c0392b';
+            googleTasksSyncRequested = false;
+          } finally {
+            button.disabled = false;
+            button.textContent = 'Sync Now';
+          }
+        } while (googleTasksSyncRequested && googleTasksConnected);
+        googleTasksSyncing = false;
+      }
+
+      document.getElementById('google-tasks-connect-btn').addEventListener('click', async () => {
+        const status = document.getElementById('google-tasks-status');
+        if (!window.GOOGLE_CALENDAR_CONFIGURED) {
+          status.textContent = 'Google Tasks integration is not configured yet.';
+          status.style.color = '#c0392b';
+          return;
+        }
+        const token = await window.auth?.getToken();
+        if (!token) {
+          window.location.href = './login.html';
+          return;
+        }
+        try {
+          const response = await fetch('/api/google-calendar/auth', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Be' + 'arer ' + token,
+            },
+            body: JSON.stringify({}),
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || 'Could not connect Google Tasks');
+          window.location.href = result.authorization_url;
+        } catch (error) {
+          status.textContent = error.message || 'Could not connect Google Tasks.';
+          status.style.color = '#c0392b';
+        }
+      });
+
+      document.getElementById('google-tasks-sync-btn').addEventListener('click', syncGoogleTasks);
+
+      document.getElementById('google-tasks-disconnect-btn').addEventListener('click', async () => {
+        if (!confirm('Disconnect Google Tasks? Existing Google Tasks will remain in your account.')) return;
+        const status = document.getElementById('google-tasks-status');
+        const token = await window.auth?.getToken();
+        try {
+          const response = await fetch('/api/google-calendar/disconnect', {
+            method: 'POST',
+            headers: token ? { 'Authorization': 'Be' + 'arer ' + token } : {},
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || 'Could not disconnect Google Tasks');
+          updateGoogleTasksUI(false);
+          status.textContent = result.revocationWarning
+            ? 'Disconnected locally, but Google could not revoke access. You can also remove AutoRemind in your Google Account security settings.'
+            : 'Google Tasks disconnected.';
+          status.style.color = result.revocationWarning ? '#c0392b' : 'var(--muted)';
+        } catch (error) {
+          status.textContent = error.message || 'Could not disconnect Google Tasks.';
+          status.style.color = '#c0392b';
+        }
+      });
+
+      (function showGoogleTasksOAuthResult() {
+        const params = new URLSearchParams(window.location.search);
+        const result = params.get('calendar');
+        if (!result) return;
+        const status = document.getElementById('google-tasks-status');
+        status.textContent = result === 'connected'
+          ? 'Google Calendar connected. Your upcoming assignments are syncing.'
+          : `Could not connect Google Calendar (${params.get('reason') || 'unknown error'}).`;
+        status.style.color = result === 'connected' ? 'var(--olive)' : '#c0392b';
+        window.history.replaceState({}, '', window.location.pathname);
+      })();
+
       function waitForAuth(callback) {
         let attempts = 0;
         const check = () => {
@@ -766,6 +1078,7 @@
             if (guard) guard.remove();
 
             loadAssignmentsPreview(user.email);
+            checkGoogleTasksConnection();
           } else {
             // Auth resolved with no user — bounce to landing
             window.location.replace('/');
@@ -777,9 +1090,10 @@
           try {
             const token = await window.auth?.getToken();
             const authHeader = token ? { 'Authorization': `Bearer ${token}` } : {};
-            const [gradesyncRes, canvasRes] = await Promise.all([
+            const [gradesyncRes, canvasRes, completedRes] = await Promise.all([
               fetch(`/api/deadlines?user_email=${encodeURIComponent(email)}`, { headers: authHeader }).catch(() => null),
               fetch(`/api/canvas/deadlines?user_email=${encodeURIComponent(email)}`, { headers: authHeader }).catch(() => null),
+              fetch('/api/assignments/completed', { headers: authHeader }).catch(() => null),
             ]);
 
             let gradesyncDeadlines = [];
@@ -796,14 +1110,32 @@
               canvasDeadlines = (json.data || []);
             }
 
+            let completedAssignments = new Set();
+            if (completedRes && completedRes.ok) {
+              const json = await completedRes.json();
+              completedAssignments = new Set(json.data || []);
+            }
+
             const now = new Date();
-            const upcoming = [...gradesyncDeadlines, ...canvasDeadlines]
-              .filter(d => !d.due || new Date(d.due) >= now)
+            const allAssignments = [
+              ...gradesyncDeadlines.map(d => ({ ...d, source: 'gradesync' })),
+              ...canvasDeadlines.map(d => ({ ...d, source: 'canvas' })),
+            ];
+            const upcoming = allAssignments
+              .filter(d => !completedAssignments.has([
+                d.assignment_name || '',
+                d.course_code || '',
+                d.due || '',
+                d.source || '',
+              ].join('|')) && (!d.due || new Date(d.due) >= now))
               .sort((a, b) => {
                 if (!a.due) return 1;
                 if (!b.due) return -1;
                 return new Date(a.due) - new Date(b.due);
               });
+            calendarAssignments = upcoming;
+            calendarAssignmentsLoaded = true;
+            syncGoogleTasks();
 
             if (!upcoming.length && !enrolled && !canvasDeadlines.length) return;
 
@@ -1052,6 +1384,8 @@
 
         // Course category prefs — driven by courses.json for the student's roster course
         renderCourseCategories(data);
+        // After the category checkboxes exist, so greyed-out rows are correct.
+        loadExtraReminderGrid(data);
       }
     })();
 
@@ -1081,6 +1415,7 @@
           const getJson = await getRes.json();
           if (getJson.success && getJson.data) {
             renderCourseCategories(getJson.data);
+            loadExtraReminderGrid(getJson.data);
           }
           showMessage(
             json.patched
