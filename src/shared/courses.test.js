@@ -12,6 +12,11 @@ import {
   listCourseCodes,
   studentCourseCodes,
   studentCoursePrefs,
+  studentSettingsFor,
+  usesPerCourseSettings,
+  categoryIdsForCourses,
+  sanitizeCourseSettings,
+  BCOURSES_SETTINGS_KEY,
 } from './courses.js';
 
 const ALL_ON_61A = { lab: true, homework: true, quiz: true, project: true };
@@ -197,4 +202,58 @@ test('main reminder off: non-array input returns null', () => {
   assert.equal(sanitizeMainReminderOff('CS61A', 'project'), null);
   assert.equal(sanitizeMainReminderOff('CS61A', { project: true }), null);
   assert.deepEqual(sanitizeMainReminderOff('CS61A', []), []);
+});
+
+// --- per-course settings -----------------------------------------------------
+
+const TWO_COURSES = { course_codes: ['CS61A', 'CS61C'], days_before_deadline: 3 };
+
+test('per-course settings only when unsynced with two or more courses', () => {
+  assert.equal(usesPerCourseSettings({ ...TWO_COURSES }), false);
+  assert.equal(usesPerCourseSettings({ ...TWO_COURSES, sync_all_courses: true }), false);
+  assert.equal(usesPerCourseSettings({ ...TWO_COURSES, sync_all_courses: false }), true);
+  assert.equal(usesPerCourseSettings({ course_codes: ['CS61A'], sync_all_courses: false }), false);
+});
+
+test('studentSettingsFor overlays only setting fields, never the doc itself', () => {
+  const student = { ...TWO_COURSES, email: 'a@b.edu', sync_all_courses: false, course_settings: {
+    CS61C: { days_before_deadline: 1, email: 'evil@x.com' },
+  } };
+  const view = studentSettingsFor(student, 'cs61c');
+  assert.equal(view.days_before_deadline, 1);
+  assert.equal(view.email, 'a@b.edu');
+  assert.equal(student.days_before_deadline, 3);
+  assert.equal(studentSettingsFor(student, 'CS61A'), student, 'no entry: shared settings');
+});
+
+test('studentCoursePrefs uses a course\'s own settings when unsynced', () => {
+  const student = { ...TWO_COURSES, category_prefs: { lab: false }, sync_all_courses: false,
+    course_settings: { CS61C: { category_prefs: { lab: true, homework: false } } } };
+  assert.deepEqual(studentCoursePrefs(student, 'CS61C').category_prefs, { lab: true, homework: false, project: true });
+  assert.equal(studentCoursePrefs(student, 'CS61A').category_prefs.lab, false);
+});
+
+test('categoryIdsForCourses is the union, in first-seen order', () => {
+  assert.deepEqual(categoryIdsForCourses(['CS61C', 'CS61A']), ['lab', 'homework', 'project', 'quiz']);
+  assert.deepEqual(categoryIdsForCourses(['NOPE']), []);
+});
+
+test('sanitizeCategoryPrefs with several courses keeps every course\'s types', () => {
+  assert.deepEqual(
+    sanitizeCategoryPrefs(['CS61A', 'CS61C'], { lab: false, quiz: true, bogus: true }),
+    { lab: false, homework: false, quiz: true, project: false },
+  );
+});
+
+test('sanitizeCourseSettings keeps only the student\'s courses and bCourses', () => {
+  const out = sanitizeCourseSettings(['CS61A', 'CS61C'], {
+    CS61C: { days_before: 9, category_prefs: { quiz: true } },
+    [BCOURSES_SETTINGS_KEY]: { days_before: -2, extra_reminder_days: { other: [1, 'x', 7] } },
+    CS10: { days_before: 1 },
+  }, 3);
+  assert.deepEqual(Object.keys(out).sort(), ['BCOURSES', 'CS61C']);
+  assert.equal(out.CS61C.days_before_deadline, 5);
+  assert.deepEqual(out.CS61C.category_prefs, { lab: false, homework: false, project: false });
+  assert.deepEqual(out.BCOURSES, { days_before_deadline: 0, extra_reminder_days: { other: [1] }, main_reminder_off: [] });
+  assert.equal(sanitizeCourseSettings(['CS61A'], 'nope', 3), null);
 });

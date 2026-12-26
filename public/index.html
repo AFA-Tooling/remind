@@ -191,6 +191,25 @@
 
         <!-- Right column -->
         <div>
+          <!-- Course buttons, only for students in two or more courses. With the
+               box ticked, one set of settings covers every course; unticked, each
+               course button shows (and saves) that course's own settings. -->
+          <div id="settings-courses" class="settings-courses" style="display:none;">
+            <div class="divider"><span class="pill">Your Courses</span></div>
+            <ul class="channels">
+              <li>
+                <label for="sync-all-courses">
+                  <input id="sync-all-courses" type="checkbox" checked />
+                  <span class="dot" aria-hidden="true"></span>
+                  <span>Use the same settings for all my courses</span>
+                </label>
+              </li>
+            </ul>
+            <div class="course-subtabs" id="settings-course-tabs" role="group"
+              aria-label="Choose a course to change its settings" style="display:none;"></div>
+            <p id="settings-scope-note" class="settings-scope-note" aria-live="polite"></p>
+          </div>
+
           <div class="divider"><span class="pill">Frequency &amp; Timing</span></div>
 
           <div class="days-input-row">
@@ -241,7 +260,7 @@
               <!-- project_early_reminder / release_reminder when enabled for the course -->
             </ul>
             <p style="font-size:12px; color:var(--muted); margin-top:10px;">
-              Course: <span id="course-code-label">—</span>
+              <span id="course-code-prefix">Course:</span> <span id="course-code-label">—</span>
               <button type="button" id="sync-course-btn" class="btn btn-small btn--outline" style="margin-left:8px;">
                 Refresh from roster
               </button>
@@ -472,23 +491,282 @@
       });
     }
 
-    // Rows follow the same course the "Send reminders for" list shows.
-    function loadExtraReminderGrid(data) {
-      const categories = data.on_roster && data.course ? (data.course.categories || []) : [];
-      extraRows = [
-        ...categories.map((cat) => ({ id: cat.id, label: cat.label || cat.id })),
-        { id: OTHER_EXTRA_KEY, label: 'Other / bCourses' },
-      ];
-      mainOff = new Set(Array.isArray(data.main_reminder_off) ? data.main_reminder_off : []);
-      const saved = data.extra_reminder_days;
-      extraDays = {};
-      if (saved && typeof saved === 'object') {
-        for (const [type, days] of Object.entries(saved)) {
-          if (Array.isArray(days)) extraDays[type] = days.slice();
+    // --- Settings per course ---
+    // Students in two or more courses get course buttons and a "Use the same
+    // settings for all my courses" box. Ticked (the default), one shared set of
+    // settings (the top-level fields) covers every course. Unticked, each course
+    // button shows that course's own settings (course_settings[code]), and a
+    // bCourses button covers bCourses assignments. Everyone else sees one panel,
+    // exactly as before.
+    //
+    // Each panel's settings live in scopes.settings[scope]; the form shows the
+    // active one. commitPanel() copies the form back before switching or saving.
+    // The grid edits extraDays/mainOff, which point straight at the active
+    // panel's extra_reminder_days and main_reminder_off.
+    const SHARED_SCOPE = '__all__';
+    const BCOURSES_SCOPE = 'BCOURSES';
+    const scopes = {
+      loaded: false,
+      multi: false,
+      sync: true,
+      onRoster: false,
+      course: null,
+      courses: [],
+      canvas: false,
+      settings: {},
+      active: SHARED_SCOPE,
+    };
+    const syncAllBox = document.getElementById('sync-all-courses');
+    const courseTabs = document.getElementById('settings-course-tabs');
+    const scopeNote = document.getElementById('settings-scope-note');
+
+    function clampDays(v) {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.min(5, Math.max(0, Math.round(n))) : 0;
+    }
+
+    // One panel's settings, copied so edits never touch the loaded data.
+    function settingsFrom(src, fallbackDays) {
+      const extras = {};
+      if (src.extra_reminder_days && typeof src.extra_reminder_days === 'object') {
+        for (const [type, days] of Object.entries(src.extra_reminder_days)) {
+          if (Array.isArray(days)) extras[type] = days.slice();
         }
+      }
+      return {
+        days: src.days_before_deadline ?? fallbackDays,
+        category_prefs: { ...(src.category_prefs || {}) },
+        project_early_reminder: src.project_early_reminder === true,
+        release_reminder: src.release_reminder !== false,
+        extra_reminder_days: extras,
+        main_reminder_off: new Set(Array.isArray(src.main_reminder_off) ? src.main_reminder_off : []),
+      };
+    }
+
+    function courseLabel(course) {
+      return course.display_name || course.course_code;
+    }
+
+    // Course codes, plus bCourses when connected: one button each.
+    function scopeKeys() {
+      const keys = scopes.courses.map((c) => c.course_code);
+      if (scopes.canvas) keys.push(BCOURSES_SCOPE);
+      return keys;
+    }
+
+    function scopeLabel(key) {
+      if (key === BCOURSES_SCOPE) return 'bCourses';
+      const course = scopes.courses.find((c) => c.course_code === key);
+      return course ? courseLabel(course) : key;
+    }
+
+    function listText(items) {
+      if (items.length <= 1) return items.join('');
+      if (items.length === 2) return `${items[0]} and ${items[1]}`;
+      return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
+    }
+
+    // What one panel shows: its types, course options, and grid rows.
+    function panelFor(scope) {
+      if (scope === BCOURSES_SCOPE) {
+        return {
+          showTypes: false,
+          rows: [{ id: OTHER_EXTRA_KEY, label: 'bCourses assignments' }],
+        };
+      }
+      if (scope !== SHARED_SCOPE) {
+        const course = scopes.courses.find((c) => c.course_code === scope);
+        const categories = (course && course.categories) || [];
+        return {
+          showTypes: !!course,
+          title: `${course ? courseLabel(course) : scope} Assignment Types`,
+          codeLabel: scope,
+          categories,
+          features: course ? course.features || {} : {},
+          rows: categories.map((cat) => ({ id: cat.id, label: cat.label || cat.id })),
+        };
+      }
+      if (!scopes.multi) {
+        const course = scopes.onRoster ? scopes.course : null;
+        const categories = (course && course.categories) || [];
+        return {
+          showTypes: !!course,
+          title: course ? `${courseLabel(course)} Assignment Types` : 'Assignment Types',
+          codeLabel: course ? course.course_code : '—',
+          categories,
+          features: course ? course.features || {} : {},
+          rows: [
+            ...categories.map((cat) => ({ id: cat.id, label: cat.label || cat.id })),
+            { id: OTHER_EXTRA_KEY, label: 'Other / bCourses' },
+          ],
+        };
+      }
+      // Shared settings for several courses: every course's types, once each.
+      const categories = [];
+      for (const course of scopes.courses) {
+        for (const cat of course.categories || []) {
+          if (!categories.some((c) => c.id === cat.id)) categories.push(cat);
+        }
+      }
+      // A course option shows if any course has it, naming the courses when
+      // not all of them do.
+      const features = {};
+      for (const name of ['project_early_reminder', 'release_reminder']) {
+        const withIt = scopes.courses.filter((c) => c.features?.[name]?.enabled);
+        if (!withIt.length) continue;
+        const base = withIt[0].features[name].ui_label;
+        features[name] = {
+          enabled: true,
+          ui_label: withIt.length === scopes.courses.length
+            ? base
+            : `${base} (${listText(withIt.map(courseLabel))})`,
+        };
+      }
+      return {
+        showTypes: true,
+        title: 'Assignment Types (all courses)',
+        codeLabel: scopes.courses.map((c) => c.course_code).join(', '),
+        categories,
+        features,
+        rows: [
+          ...categories.map((cat) => ({ id: cat.id, label: cat.label || cat.id })),
+          { id: OTHER_EXTRA_KEY, label: 'Other / bCourses' },
+        ],
+      };
+    }
+
+    // A course's (or bCourses') own settings, started from the shared ones.
+    function settingsFromShared(scope) {
+      const shared = scopes.settings[SHARED_SCOPE];
+      const rows = panelFor(scope).rows.map((r) => r.id);
+      const extras = {};
+      for (const id of rows) extras[id] = (shared.extra_reminder_days[id] || []).slice();
+      const prefs = {};
+      for (const id of rows) {
+        if (id !== OTHER_EXTRA_KEY) prefs[id] = shared.category_prefs[id] !== false;
+      }
+      return {
+        days: shared.days,
+        category_prefs: prefs,
+        project_early_reminder: shared.project_early_reminder,
+        release_reminder: shared.release_reminder,
+        extra_reminder_days: extras,
+        main_reminder_off: new Set([...shared.main_reminder_off].filter((id) => rows.includes(id))),
+      };
+    }
+
+    function ensurePerCourseSettings() {
+      for (const key of scopeKeys()) {
+        if (!scopes.settings[key]) scopes.settings[key] = settingsFromShared(key);
+      }
+    }
+
+    // Copy the form into the active panel's settings.
+    function commitPanel() {
+      if (!scopes.loaded) return;
+      const s = scopes.settings[scopes.active];
+      if (!s) return;
+      s.days = clampDays(num.value);
+      const section = document.getElementById('course-categories-section');
+      if (section && section.style.display !== 'none') {
+        section.querySelectorAll('input[data-category-id]').forEach((el) => {
+          s.category_prefs[el.getAttribute('data-category-id')] = el.checked;
+        });
+        const projectEarly = document.getElementById('project-early');
+        const releaseReminder = document.getElementById('release-reminder');
+        if (projectEarly) s.project_early_reminder = projectEarly.checked;
+        if (releaseReminder) s.release_reminder = releaseReminder.checked;
+      }
+    }
+
+    // Show one panel's settings in the form.
+    function showPanel(scope) {
+      scopes.active = scope;
+      const s = scopes.settings[scope];
+      const panel = panelFor(scope);
+      num.value = s.days;
+      rng.value = s.days;
+      updateDaysNote(Number(s.days));
+      renderCourseCategories(panel, s);
+      extraRows = panel.rows;
+      extraDays = s.extra_reminder_days;
+      mainOff = s.main_reminder_off;
+      renderExtraReminderGrid();
+      renderCourseSwitcher();
+    }
+
+    function renderCourseSwitcher() {
+      const wrap = document.getElementById('settings-courses');
+      if (!wrap) return;
+      if (!scopes.multi) {
+        wrap.style.display = 'none';
+        return;
+      }
+      wrap.style.display = 'block';
+      syncAllBox.checked = scopes.sync;
+      const keys = scopeKeys();
+      if (scopes.sync) {
+        courseTabs.style.display = 'none';
+        courseTabs.innerHTML = '';
+        scopeNote.textContent = `These settings apply to ${listText(keys.map(scopeLabel))}.`;
+        return;
+      }
+      courseTabs.style.display = 'flex';
+      courseTabs.innerHTML = keys.map((key) => {
+        const active = key === scopes.active;
+        return `<button type="button" class="course-tab${active ? ' active' : ''}"
+          data-scope="${escText(key)}" aria-pressed="${active}">${escText(scopeLabel(key))}</button>`;
+      }).join('');
+      scopeNote.textContent = `Changes apply to ${scopeLabel(scopes.active)} only. Pick another course to change its settings.`;
+    }
+
+    courseTabs.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-scope]');
+      if (!btn || btn.dataset.scope === scopes.active) return;
+      commitPanel();
+      showPanel(btn.dataset.scope);
+    });
+
+    syncAllBox.addEventListener('change', () => {
+      if (!scopes.loaded) return;
+      commitPanel();
+      scopes.sync = syncAllBox.checked;
+      if (scopes.sync) {
+        showPanel(SHARED_SCOPE);
+      } else {
+        ensurePerCourseSettings();
+        showPanel(scopeKeys()[0]);
+      }
+    });
+
+    // Fill every panel from GET /api/reminders/get and show the right one.
+    function loadSettingsScopes(data) {
+      const fallbackDays = data.days_before_deadline ?? 5;
+      scopes.onRoster = !!data.on_roster;
+      scopes.course = data.course || null;
+      scopes.courses = Array.isArray(data.courses) && data.courses.length
+        ? data.courses
+        : (data.course ? [data.course] : []);
+      scopes.multi = scopes.onRoster && scopes.courses.length >= 2;
+      scopes.sync = !scopes.multi || data.sync_all_courses !== false;
+      scopes.canvas = !!data.canvas_connected;
+      scopes.settings = { [SHARED_SCOPE]: settingsFrom(data, 5) };
+      if (scopes.multi && data.course_settings && typeof data.course_settings === 'object') {
+        for (const key of scopeKeys()) {
+          const saved = data.course_settings[key];
+          if (saved && typeof saved === 'object') scopes.settings[key] = settingsFrom(saved, fallbackDays);
+        }
+      }
+      if (data.extra_reminder_days && typeof data.extra_reminder_days === 'object') {
         extraDaysReady = true;
       }
-      renderExtraReminderGrid();
+      scopes.loaded = true;
+      if (scopes.sync) {
+        showPanel(SHARED_SCOPE);
+      } else {
+        ensurePerCourseSettings();
+        showPanel(scopeKeys()[0]);
+      }
     }
 
     extraGrid.addEventListener('change', (e) => {
@@ -584,9 +862,12 @@
     async function collectSettingsPayload() {
       const numEl = document.getElementById('days');
       const preferredNameEl = document.getElementById('preferred-name');
+      commitPanel();
+      const shared = scopes.loaded ? scopes.settings[SHARED_SCOPE] : null;
       const payload = {
         channels: {},
-        days_before: Math.min(5, Math.max(0, Number(numEl.value))),
+        // The shared ("all courses") slider; the form may be showing a course's.
+        days_before: shared ? shared.days : Math.min(5, Math.max(0, Number(numEl.value))),
         preferred_first_name: (preferredNameEl.value || '').trim() || null
       };
 
@@ -634,39 +915,59 @@
         throw new Error('validation');
       }
 
-      // Course category prefs — only sent when the section is visible (on roster)
-      const courseSection = document.getElementById('course-categories-section');
-      if (courseSection && courseSection.style.display !== 'none') {
+      // Course category prefs — only for students on a roster.
+      const sharedPanel = shared ? panelFor(SHARED_SCOPE) : null;
+      if (sharedPanel && sharedPanel.showTypes) {
         const prefs = {};
-        courseSection.querySelectorAll('input[data-category-id]').forEach((el) => {
-          prefs[el.getAttribute('data-category-id')] = el.checked;
-        });
+        for (const cat of sharedPanel.categories) prefs[cat.id] = shared.category_prefs[cat.id] !== false;
         payload.category_prefs = prefs;
-        const projectEarly = document.getElementById('project-early');
-        const releaseReminder = document.getElementById('release-reminder');
-        if (projectEarly) payload.project_early_reminder = projectEarly.checked;
-        if (releaseReminder) payload.release_reminder = releaseReminder.checked;
+        if (sharedPanel.features.project_early_reminder?.enabled) {
+          payload.project_early_reminder = shared.project_early_reminder;
+        }
+        if (sharedPanel.features.release_reminder?.enabled) {
+          payload.release_reminder = shared.release_reminder;
+        }
       }
 
       // Advanced options grid. Omitted → server leaves stored extras untouched.
       if (extraDaysReady) {
-        payload.extra_reminder_days = extraDays;
-        payload.main_reminder_off = [...mainOff];
+        payload.extra_reminder_days = shared ? shared.extra_reminder_days : extraDays;
+        payload.main_reminder_off = [...(shared ? shared.main_reminder_off : mainOff)];
+      }
+
+      // Several courses: the box, plus each course's own settings once there are any.
+      if (scopes.loaded && scopes.multi) {
+        payload.sync_all_courses = scopes.sync;
+        const perCourse = {};
+        for (const key of scopeKeys()) {
+          const s = scopes.settings[key];
+          if (!s) continue;
+          perCourse[key] = {
+            days_before: s.days,
+            category_prefs: { ...s.category_prefs },
+            project_early_reminder: s.project_early_reminder,
+            release_reminder: s.release_reminder,
+            extra_reminder_days: s.extra_reminder_days,
+            main_reminder_off: [...s.main_reminder_off],
+          };
+        }
+        if (Object.keys(perCourse).length) payload.course_settings = perCourse;
       }
 
       return payload;
     }
 
-    function renderCourseCategories(data) {
+    // "Send reminders for" and the course options, for one panel.
+    function renderCourseCategories(panel, settings) {
       const section = document.getElementById('course-categories-section');
       const list = document.getElementById('course-category-list');
       const features = document.getElementById('course-feature-list');
       const title = document.getElementById('course-categories-title');
       const codeLabel = document.getElementById('course-code-label');
+      const codePrefix = document.getElementById('course-code-prefix');
       if (!section || !list || !features) return;
 
-      const course = data.course;
-      if (!data.on_roster || !course) {
+      if (!panel.showTypes) {
         section.style.display = 'none';
         list.innerHTML = '';
         features.innerHTML = '';
@@ -674,41 +975,42 @@
       }
 
       section.style.display = 'block';
-      title.textContent = `${course.display_name || course.course_code} Assignment Types`;
-      codeLabel.textContent = course.course_code || '—';
+      title.textContent = panel.title;
+      codeLabel.textContent = panel.codeLabel || '—';
+      if (codePrefix) codePrefix.textContent = String(panel.codeLabel || '').includes(',') ? 'Courses:' : 'Course:';
 
-      const prefs = data.category_prefs || {};
-      list.innerHTML = (course.categories || []).map((cat) => {
-        const id = cat.id;
-        const checked = prefs[id] !== false ? 'checked' : '';
+      const prefs = settings.category_prefs || {};
+      list.innerHTML = panel.categories.map((cat) => {
+        const id = escText(cat.id);
+        const checked = prefs[cat.id] !== false ? 'checked' : '';
         return `<li>
           <label for="cat-${id}">
             <input id="cat-${id}" type="checkbox" data-category-id="${id}" ${checked} />
             <span class="dot" aria-hidden="true"></span>
-            <span>${cat.label || id}</span>
+            <span>${escText(cat.label || cat.id)}</span>
           </label>
         </li>`;
       }).join('');
 
-      const feat = course.features || {};
+      const feat = panel.features || {};
       const rows = [];
       if (feat.project_early_reminder?.enabled) {
-        const checked = data.project_early_reminder === true ? 'checked' : '';
+        const checked = settings.project_early_reminder === true ? 'checked' : '';
         rows.push(`<li>
           <label for="project-early">
             <input id="project-early" type="checkbox" name="project_early_reminder" ${checked} />
             <span class="dot" aria-hidden="true"></span>
-            <span>${feat.project_early_reminder.ui_label || 'Remind me a day earlier for projects'}</span>
+            <span>${escText(feat.project_early_reminder.ui_label || 'Remind me a day earlier for projects')}</span>
           </label>
         </li>`);
       }
       if (feat.release_reminder?.enabled) {
-        const checked = data.release_reminder !== false ? 'checked' : '';
+        const checked = settings.release_reminder !== false ? 'checked' : '';
         rows.push(`<li>
           <label for="release-reminder">
             <input id="release-reminder" type="checkbox" name="release_reminder" ${checked} />
             <span class="dot" aria-hidden="true"></span>
-            <span>${feat.release_reminder.ui_label || 'Notify me when a new assignment is released'}</span>
+            <span>${escText(feat.release_reminder.ui_label || 'Notify me when a new assignment is released')}</span>
           </label>
         </li>`);
       }
@@ -1192,6 +1494,19 @@
       function updateCanvasUI(connected) {
         document.getElementById('canvas-not-connected').style.display = connected ? 'none' : 'block';
         document.getElementById('canvas-connected').style.display = connected ? 'block' : 'none';
+        // Connecting or disconnecting bCourses adds or removes its course button.
+        if (scopes.loaded && scopes.canvas !== !!connected) {
+          commitPanel();
+          scopes.canvas = !!connected;
+          if (!scopes.sync) {
+            ensurePerCourseSettings();
+            if (!scopeKeys().includes(scopes.active)) {
+              showPanel(scopeKeys()[0]);
+              return;
+            }
+          }
+          renderCourseSwitcher();
+        }
       }
 
       // Check for canvas=connected URL param (post-OAuth redirect)
@@ -1382,10 +1697,9 @@
         // bCourses state
         updateCanvasUI(!!data.canvas_connected);
 
-        // Course category prefs — driven by courses.json for the student's roster course
-        renderCourseCategories(data);
-        // After the category checkboxes exist, so greyed-out rows are correct.
-        loadExtraReminderGrid(data);
+        // Slider, "Send reminders for", course options and the grid, for each
+        // course the student is in (see loadSettingsScopes).
+        loadSettingsScopes(data);
       }
     })();
 
@@ -1413,12 +1727,15 @@
             headers: { Authorization: `Bearer ${token}` },
           });
           const getJson = await getRes.json();
+          const codes = getJson.success && getJson.data && Array.isArray(getJson.data.course_codes)
+            ? getJson.data.course_codes : [];
           if (getJson.success && getJson.data) {
-            renderCourseCategories(getJson.data);
-            loadExtraReminderGrid(getJson.data);
+            loadSettingsScopes(getJson.data);
           }
           showMessage(
-            json.patched
+            codes.length >= 2
+              ? `Your courses: ${codes.join(', ')}.`
+              : json.patched
               ? `Updated course to ${json.course_code}.`
               : json.on_roster
                 ? `Already on ${json.course_code}.`

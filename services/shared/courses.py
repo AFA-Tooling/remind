@@ -79,9 +79,14 @@ def merge_category_prefs(course_code: Optional[str], existing: Any) -> Dict[str,
 #   new shape:  course_codes: ["CS61A", "CS61C"]   (course_code is still kept,
 #                                                  set to one of the courses)
 #
-# Reminder settings stay a single set per student (category_prefs,
-# project_early_reminder, release_reminder at the top level of the doc) and
-# apply to every course they're in. There is no per-course settings UI.
+# Reminder settings: the top-level fields of the doc (days_before_deadline,
+# category_prefs, extra_reminder_days, main_reminder_off, project_early_reminder,
+# release_reminder) are the student's "all courses" settings. A student in two
+# or more courses can untick "Use the same settings for all my courses"
+# (sync_all_courses: False); each course then uses its own entry in
+# course_settings, keyed by course code, plus BCOURSES_SETTINGS_KEY for bCourses
+# assignments. A course without an entry falls back to the top-level settings.
+# See student_settings_for().
 #
 # Production holds the old shape until every student has synced, so readers go
 # through these helpers, which accept both. Mirrored in src/shared/courses.js -
@@ -111,20 +116,70 @@ def student_course_codes(student: Dict[str, Any]) -> List[str]:
     return result
 
 
+# Key in course_settings for bCourses (Canvas) assignments. Not a course code,
+# so it can never collide with a real one.
+BCOURSES_SETTINGS_KEY = "BCOURSES"
+
+# Fields a course_settings entry can override.
+COURSE_SETTING_FIELDS = (
+    "days_before_deadline",
+    "category_prefs",
+    "extra_reminder_days",
+    "main_reminder_off",
+    "project_early_reminder",
+    "release_reminder",
+)
+
+
+def uses_per_course_settings(student: Dict[str, Any]) -> bool:
+    """True when the student keeps separate settings for each course.
+
+    Only an explicit sync_all_courses False counts, and only for students in two
+    or more courses: the settings page shows per-course settings only then, so a
+    student who drops to one course goes back to the settings they can see.
+    """
+    return student.get("sync_all_courses") is False and len(student_course_codes(student)) >= 2
+
+
+def student_settings_for(student: Dict[str, Any], key: Optional[str]) -> Dict[str, Any]:
+    """The student doc as the reminder job should see it for one course.
+
+    `key` is a course code, or BCOURSES_SETTINGS_KEY for bCourses assignments.
+    With per-course settings on and a saved entry for that key, the entry's
+    fields replace the top-level ones; everything else (email, channels,
+    offsets) is untouched. Otherwise the student doc is returned as is.
+    """
+    if not uses_per_course_settings(student):
+        return student
+    all_settings = student.get("course_settings")
+    if not isinstance(all_settings, dict):
+        return student
+    entry = all_settings.get(_normalize_code(key))
+    if not isinstance(entry, dict):
+        return student
+    view = dict(student)
+    for field in COURSE_SETTING_FIELDS:
+        if field in entry:
+            view[field] = entry[field]
+    return view
+
+
 def student_course_prefs(student: Dict[str, Any], course_code: Optional[str]) -> Dict[str, Any]:
     """The student's reminder settings, applied to one of their courses.
 
-    Every course uses the same settings. Category prefs are reshaped onto this
+    Uses that course's own settings when the student keeps separate ones (see
+    student_settings_for), otherwise the shared top-level ones. Category prefs are reshaped onto this
     course's categories: a category the student turned off stays off wherever
     it exists, and a category their settings don't mention is on. Release
     reminders are on unless explicitly False, early reminders only if True:
     the rules the reminder pipeline has always used.
     """
     code = _normalize_code(course_code)
+    settings = student_settings_for(student, code)
     return {
-        "category_prefs": merge_category_prefs(code, student.get("category_prefs")),
-        "project_early_reminder": student.get("project_early_reminder") is True,
-        "release_reminder": student.get("release_reminder") is not False,
+        "category_prefs": merge_category_prefs(code, settings.get("category_prefs")),
+        "project_early_reminder": settings.get("project_early_reminder") is True,
+        "release_reminder": settings.get("release_reminder") is not False,
     }
 
 

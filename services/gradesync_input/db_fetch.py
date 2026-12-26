@@ -24,11 +24,13 @@ if str(SERVICES_DIR) not in sys.path:
 
 from shared import settings
 from shared.courses import (
+    BCOURSES_SETTINGS_KEY,
     categorize_assignment,
     get_course,
     reminders_off_for_category,
     should_apply_project_early,
     student_course_codes,
+    student_settings_for,
 )
 from shared.submissions import build_submission_lookup, submission_status
 
@@ -1302,8 +1304,9 @@ def _build_reminder_for_student(
 
     assignments_to_notify: List[Dict[str, Any]] = []
 
-    # Every course the student is in, each against its own catalog, all with the
-    # student's one set of reminder settings, into one combined reminder.
+    # Every course the student is in, each against its own catalog and with that
+    # course's reminder settings (the shared ones unless the student keeps
+    # separate settings per course), into one combined reminder.
     course_codes = student_course_codes(student)
     if not course_codes:
         _warn_unroutable_student(student_email, "")
@@ -1317,9 +1320,10 @@ def _build_reminder_for_student(
         if is_target or args.debug:
             print(f"   {course_code}: assignment codes {sorted(course_lookup)}")
 
+        course_student = student_settings_for(student, course_code)
         for code in sorted(course_lookup):
             payload = build_assignment_payload(
-                student,
+                course_student,
                 code,
                 assignment_lookup,
                 today,
@@ -1438,6 +1442,9 @@ def _build_canvas_reminder_for_student(
     if not canvas_deadlines:
         debug_print(args.debug, f"No Canvas deadlines for {student_email}")
         return None
+
+    # bCourses has its own entry when the student keeps per-course settings.
+    student = student_settings_for(student, BCOURSES_SETTINGS_KEY)
 
     freq_days = 0
     freq_value = student.get(DEFAULT_FREQ_FIELD)

@@ -3,7 +3,14 @@ import { sendWelcomeEmail } from '../../services/welcomeEmail.js';
 import { verifyUserAuth } from '../auth/verifyUser.js';
 import { getStudyStatus } from '../study/studyStatus.js';
 import { LOCKOUT_MESSAGE, WAITLIST_MESSAGE } from '../study/messages.js';
-import { sanitizeCategoryPrefs, sanitizeExtraReminderDays, sanitizeMainReminderOff, getCourse } from '../../shared/courses.js';
+import {
+  sanitizeCategoryPrefs,
+  sanitizeExtraReminderDays,
+  sanitizeMainReminderOff,
+  sanitizeCourseSettings,
+  getCourse,
+  studentCourseCodes,
+} from '../../shared/courses.js';
 import { syncStudentCourseFromRoster } from '../students/syncCourse.js';
 
 // deps is overridable only for tests — production always uses the real
@@ -45,6 +52,8 @@ export default async function handler(req, res, deps = {}) {
       release_reminder,
       extra_reminder_days,
       main_reminder_off,
+      sync_all_courses,
+      course_settings,
     } = body;
 
     const loginEmail = authResult.email;
@@ -72,6 +81,18 @@ export default async function handler(req, res, deps = {}) {
     const synced = await syncCourse(db, loginEmail, existingUser);
     const courseCode = synced.courseCode || existingUser?.course_code || null;
     const course = getCourse(courseCode);
+    const courseCodes = Array.isArray(synced.courseCodes)
+      ? synced.courseCodes
+      : studentCourseCodes(existingUser || {});
+    // A student in several courses has one shared settings set covering all of
+    // them, so it's cleaned against every course's types and features. With one
+    // course (or none) this is exactly the old single-course behavior.
+    const multiCourse = courseCodes.length >= 2;
+    const knownCourses = courseCodes.map((code) => getCourse(code)).filter(Boolean);
+    const settingsScope = multiCourse ? courseCodes : courseCode;
+    const featureOn = (name) => (multiCourse
+      ? knownCourses.some((c) => c.features?.[name]?.enabled)
+      : !!course?.features?.[name]?.enabled);
 
     const studentData = {
       email: loginEmail,
@@ -85,13 +106,13 @@ export default async function handler(req, res, deps = {}) {
       updated_at: new Date().toISOString(),
     };
 
-    if (category_prefs && typeof category_prefs === 'object' && course) {
-      studentData.category_prefs = sanitizeCategoryPrefs(courseCode, category_prefs);
-      const features = course.features || {};
-      if (features.project_early_reminder?.enabled) {
+    const hasCourse = multiCourse ? knownCourses.length > 0 : !!course;
+    if (category_prefs && typeof category_prefs === 'object' && hasCourse) {
+      studentData.category_prefs = sanitizeCategoryPrefs(settingsScope, category_prefs);
+      if (featureOn('project_early_reminder')) {
         studentData.project_early_reminder = !!project_early_reminder;
       }
-      if (features.release_reminder?.enabled) {
+      if (featureOn('release_reminder')) {
         studentData.release_reminder = !!release_reminder;
       }
     }
@@ -100,7 +121,7 @@ export default async function handler(req, res, deps = {}) {
     // has at least the "other" row for bCourses / uncategorized assignments.
     // Omitted from the request → leave whatever is stored untouched.
     if (extra_reminder_days !== undefined) {
-      const cleanExtras = sanitizeExtraReminderDays(courseCode, extra_reminder_days);
+      const cleanExtras = sanitizeExtraReminderDays(settingsScope, extra_reminder_days);
       if (cleanExtras === null) {
         return res.status(400).json({ error: 'extra_reminder_days must be an object' });
       }
@@ -110,11 +131,33 @@ export default async function handler(req, res, deps = {}) {
     // Types whose main (slider) reminder was unticked in the grid. Same
     // omitted → untouched rule as extra_reminder_days.
     if (main_reminder_off !== undefined) {
-      const cleanOff = sanitizeMainReminderOff(courseCode, main_reminder_off);
+      const cleanOff = sanitizeMainReminderOff(settingsScope, main_reminder_off);
       if (cleanOff === null) {
         return res.status(400).json({ error: 'main_reminder_off must be an array' });
       }
       studentData.main_reminder_off = cleanOff;
+    }
+
+    // "Use the same settings for all my courses". Omitted → untouched.
+    if (sync_all_courses !== undefined) {
+      if (typeof sync_all_courses !== 'boolean') {
+        return res.status(400).json({ error: 'sync_all_courses must be true or false' });
+      }
+      studentData.sync_all_courses = sync_all_courses;
+    }
+
+    // Each course's own settings (used while sync_all_courses is false). Only
+    // the student's own courses and bCourses are kept. Each entry is written
+    // whole, so set({merge: true}) replaces every field inside it. Courses the
+    // request leaves out keep what's stored. Omitted → untouched.
+    if (course_settings !== undefined) {
+      const cleanCourseSettings = sanitizeCourseSettings(courseCodes, course_settings, clampedDays);
+      if (cleanCourseSettings === null) {
+        return res.status(400).json({ error: 'course_settings must be an object' });
+      }
+      if (Object.keys(cleanCourseSettings).length > 0) {
+        studentData.course_settings = cleanCourseSettings;
+      }
     }
 
     // Document ID = email — set(merge:true) acts as upsert

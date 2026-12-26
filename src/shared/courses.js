@@ -72,9 +72,14 @@ export function mergeCategoryPrefs(courseCode, existingPrefs) {
 //   new shape:  course_codes: ["CS61A", "CS61C"]   (course_code is still kept,
 //                                                  set to one of the courses)
 //
-// Reminder settings stay a single set per student (category_prefs,
-// project_early_reminder, release_reminder at the top level of the doc) and
-// apply to every course they're in. There is no per-course settings UI.
+// Reminder settings: the top-level fields of the doc (days_before_deadline,
+// category_prefs, extra_reminder_days, main_reminder_off, project_early_reminder,
+// release_reminder) are the student's "all courses" settings. A student in two
+// or more courses can untick "Use the same settings for all my courses"
+// (sync_all_courses: false); each course then uses its own entry in
+// course_settings, keyed by course code, plus BCOURSES_SETTINGS_KEY for bCourses
+// assignments. A course without an entry falls back to the top-level settings.
+// See studentSettingsFor().
 //
 // Production holds the old shape until every student has synced, so readers go
 // through these helpers, which accept both. Mirrors services/shared/courses.py -
@@ -102,14 +107,58 @@ export function studentCourseCodes(student) {
   return result;
 }
 
+// Key in course_settings for bCourses (Canvas) assignments. Not a course code,
+// so it can never collide with a real one.
+export const BCOURSES_SETTINGS_KEY = 'BCOURSES';
+
+// Fields a course_settings entry can override.
+export const COURSE_SETTING_FIELDS = [
+  'days_before_deadline',
+  'category_prefs',
+  'extra_reminder_days',
+  'main_reminder_off',
+  'project_early_reminder',
+  'release_reminder',
+];
+
 /**
- * The student's reminder settings, applied to one of their courses. Every
- * course uses the same settings; category prefs are reshaped onto this
- * course's categories (off stays off where the category exists, anything
- * unmentioned is on).
+ * True when the student keeps separate settings for each course: only an
+ * explicit sync_all_courses false, and only with two or more courses (the
+ * settings page shows per-course settings only then).
+ */
+export function usesPerCourseSettings(student) {
+  const s = student || {};
+  return s.sync_all_courses === false && studentCourseCodes(s).length >= 2;
+}
+
+/**
+ * The student doc as the reminder job sees it for one course (or for
+ * BCOURSES_SETTINGS_KEY): with per-course settings on and a saved entry for
+ * that key, the entry's fields replace the top-level ones. Otherwise the
+ * student doc as is.
+ */
+export function studentSettingsFor(student, key) {
+  const s = student || {};
+  if (!usesPerCourseSettings(s)) return s;
+  const all = s.course_settings;
+  if (!all || typeof all !== 'object') return s;
+  const entry = all[normalizeCode(key)];
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return s;
+  const view = { ...s };
+  for (const field of COURSE_SETTING_FIELDS) {
+    if (field in entry) view[field] = entry[field];
+  }
+  return view;
+}
+
+/**
+ * The student's reminder settings, applied to one of their courses: that
+ * course's own settings when the student keeps separate ones, otherwise the
+ * shared ones. Category prefs are reshaped onto this course's categories (off
+ * stays off where the category exists, anything unmentioned is on).
  */
 export function studentCoursePrefs(student, courseCode) {
-  const s = student || {};
+  const s = studentSettingsFor(student, courseCode);
   return {
     category_prefs: mergeCategoryPrefs(normalizeCode(courseCode), s.category_prefs),
     project_early_reminder: s.project_early_reminder === true,
@@ -118,10 +167,29 @@ export function studentCoursePrefs(student, courseCode) {
 }
 
 /**
- * Keep only category keys that belong to the course.
+ * Category ids across several courses, in first-seen order, no duplicates.
+ * Unknown courses add nothing.
+ */
+export function categoryIdsForCourses(courseCodes) {
+  const ids = [];
+  for (const code of courseCodes || []) {
+    for (const cat of getCourse(code)?.categories || []) {
+      const id = String(cat.id || '').trim().toLowerCase();
+      if (id && !ids.includes(id)) ids.push(id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * Keep only category keys that belong to the course. Given a list of course
+ * codes, keeps the keys of any of those courses (the shared settings of a
+ * student in several courses).
  */
 export function sanitizeCategoryPrefs(courseCode, incoming) {
-  const defaults = defaultCategoryPrefs(courseCode);
+  const defaults = Array.isArray(courseCode)
+    ? Object.fromEntries(categoryIdsForCourses(courseCode).map((id) => [id, true]))
+    : defaultCategoryPrefs(courseCode);
   const src = incoming && typeof incoming === 'object' ? incoming : {};
   const out = {};
   for (const id of Object.keys(defaults)) {
@@ -152,12 +220,10 @@ export const MAX_REMINDER_DAYS = 5;
  * Returns null when the input isn't a plain object, so callers can skip the write.
  */
 function reminderRowIds(courseCode) {
-  const course = getCourse(courseCode);
+  // A list of course codes means the union of their rows.
+  const codes = Array.isArray(courseCode) ? courseCode : [courseCode];
   const allowed = new Set([OTHER_REMINDER_KEY]);
-  for (const cat of course?.categories || []) {
-    const id = String(cat.id || '').trim().toLowerCase();
-    if (id) allowed.add(id);
-  }
+  for (const id of categoryIdsForCourses(codes)) allowed.add(id);
   return allowed;
 }
 
@@ -228,4 +294,61 @@ export function publicCourseConfig(courseCode) {
       },
     },
   };
+}
+
+/**
+ * Clean one course_settings entry: `key` is one of the student's course codes
+ * or BCOURSES_SETTINGS_KEY. Same rules as the matching top-level fields, scoped
+ * to that course's categories and features. bCourses has no categories or
+ * features, only its days and the "other" row. A missing days value falls back
+ * to `fallbackDays`.
+ */
+export function sanitizeCourseSettingsEntry(key, incoming, fallbackDays) {
+  const src = incoming && typeof incoming === 'object' && !Array.isArray(incoming) ? incoming : {};
+  const code = normalizeCode(key);
+  const rawDays = typeof src.days_before === 'number' ? src.days_before : src.days_before_deadline;
+  const days = typeof rawDays === 'number' && Number.isFinite(rawDays)
+    ? Math.max(0, Math.min(MAX_REMINDER_DAYS, Math.round(rawDays)))
+    : fallbackDays;
+  const out = { days_before_deadline: days };
+  if (code === BCOURSES_SETTINGS_KEY) {
+    const extras = Array.isArray(src.extra_reminder_days?.[OTHER_REMINDER_KEY])
+      ? src.extra_reminder_days[OTHER_REMINDER_KEY] : [];
+    out.extra_reminder_days = sanitizeExtraReminderDays(null, { [OTHER_REMINDER_KEY]: extras });
+    out.main_reminder_off = sanitizeMainReminderOff(null, Array.isArray(src.main_reminder_off)
+      ? src.main_reminder_off : []);
+    return out;
+  }
+  const course = getCourse(code);
+  if (!course) return null;
+  out.category_prefs = sanitizeCategoryPrefs(code, src.category_prefs);
+  out.extra_reminder_days = sanitizeExtraReminderDays(code, src.extra_reminder_days || {}) || {};
+  out.main_reminder_off = sanitizeMainReminderOff(code, Array.isArray(src.main_reminder_off)
+    ? src.main_reminder_off : []);
+  const features = course.features || {};
+  if (features.project_early_reminder?.enabled) {
+    out.project_early_reminder = src.project_early_reminder === true;
+  }
+  if (features.release_reminder?.enabled) {
+    out.release_reminder = src.release_reminder !== false;
+  }
+  return out;
+}
+
+/**
+ * Clean an incoming course_settings object: keeps only the student's own
+ * courses (and bCourses), each cleaned by sanitizeCourseSettingsEntry.
+ * Returns null when the input isn't a plain object.
+ */
+export function sanitizeCourseSettings(courseCodes, incoming, fallbackDays) {
+  if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return null;
+  const allowed = [...studentCourseCodes({ course_codes: courseCodes || [] }), BCOURSES_SETTINGS_KEY];
+  const out = {};
+  for (const [rawKey, value] of Object.entries(incoming)) {
+    const key = normalizeCode(rawKey);
+    if (!allowed.includes(key)) continue;
+    const clean = sanitizeCourseSettingsEntry(key, value, fallbackDays);
+    if (clean) out[key] = clean;
+  }
+  return out;
 }

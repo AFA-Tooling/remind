@@ -494,6 +494,45 @@ h1, h2 {
     border-color: #a8c4e0;
 }
 
+/* --- Per-course settings: course buttons (same look as the admin dashboard) --- */
+.settings-courses {
+    margin-bottom: 28px;
+}
+
+.course-subtabs {
+    display: flex;
+    gap: 6px;
+    margin: 14px 0 8px;
+    flex-wrap: wrap;
+}
+
+.course-tab {
+    padding: 6px 14px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: #fff;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
+}
+
+.course-tab.active {
+    background: var(--olive);
+    color: #fff;
+    border-color: var(--olive);
+}
+
+.course-tab:hover:not(.active) {
+    background: #f5f5f5;
+}
+
+.settings-scope-note {
+    font-size: 12px;
+    color: var(--muted);
+    margin: 6px 0 0;
+}
+
 /* --- Advanced options: extra reminder days grid --- */
 .extra-reminders {
     margin-top: 18px;

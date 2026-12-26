@@ -376,3 +376,200 @@ for (const btn of ['#main-cta-btn', '#extra-save-btn']) {
     assert.ok(d.messageShown());
   });
 }
+
+// --- students in several courses: course buttons + "same settings" box -------
+
+const CS61C = {
+  course_code: 'CS61C',
+  display_name: 'CS 61C',
+  categories: [
+    { id: 'lab', label: 'Labs' }, { id: 'homework', label: 'Homework' },
+    { id: 'project', label: 'Projects' },
+  ],
+  features: { release_reminder: { enabled: true, ui_label: 'Notify me when a new assignment is released' } },
+};
+
+/** A student in CS 61A and CS 61C, as GET /api/reminders/get returns them. */
+function multiData(overrides = {}) {
+  return studentData({
+    course_codes: ['CS61A', 'CS61C'],
+    courses: [CS61A, CS61C],
+    sync_all_courses: true,
+    course_settings: {},
+    ...overrides,
+  });
+}
+
+const tabLabels = (d) => [...d.doc.querySelectorAll('#settings-course-tabs .course-tab')]
+  .map((b) => b.textContent.trim());
+const activeTab = (d) => d.$('#settings-course-tabs .course-tab.active')?.textContent.trim();
+const clickTab = (d, label) => [...d.doc.querySelectorAll('#settings-course-tabs .course-tab')]
+  .find((b) => b.textContent.trim() === label).click();
+const visible = (el) => !!el && el.style.display !== 'none';
+const untickSync = (d) => d.$('#sync-all-courses').click();
+async function saveAndGet(d) {
+  const before = d.saves.length;
+  d.$('#main-cta-btn').click();
+  await waitFor(() => d.saves.length === before + 1, 'save request');
+  return d.saves[d.saves.length - 1];
+}
+
+test('one course: no course buttons or "same settings" box, payload as before', async (t) => {
+  const d = await loadDashboard();
+  t.after(d.close);
+  assert.equal(visible(d.$('#settings-courses')), false);
+  const sent = await saveAndGet(d);
+  assert.equal('sync_all_courses' in sent, false);
+  assert.equal('course_settings' in sent, false);
+});
+
+test('several courses: box shown and ticked, one panel with every course\'s types', async (t) => {
+  const d = await loadDashboard({ data: multiData() });
+  t.after(d.close);
+  assert.equal(visible(d.$('#settings-courses')), true);
+  assert.equal(d.$('#sync-all-courses').checked, true);
+  assert.equal(visible(d.$('#settings-course-tabs')), false, 'no course buttons while synced');
+  assert.match(d.$('#settings-scope-note').textContent, /CS 61A and CS 61C/);
+  assert.deepEqual(d.rowTypes(), ['lab', 'homework', 'quiz', 'project', 'other']);
+  assert.equal(d.$('#course-categories-title').textContent, 'Assignment Types (all courses)');
+  // 61C's release option shows, naming 61C since 61A doesn't have it.
+  assert.match(d.$('#course-feature-list').textContent, /released \(CS 61C\)/);
+});
+
+test('synced save sends the shared settings and sync_all_courses true, nothing per course', async (t) => {
+  const d = await loadDashboard({ data: multiData() });
+  t.after(d.close);
+  d.cell('quiz', 0).click();
+  const sent = await saveAndGet(d);
+  assert.equal(sent.sync_all_courses, true);
+  assert.equal('course_settings' in sent, false);
+  assert.deepEqual(sent.extra_reminder_days.quiz, [0]);
+  assert.deepEqual(Object.keys(sent.category_prefs), ['lab', 'homework', 'quiz', 'project']);
+});
+
+test('unticking the box shows a button per course (plus bCourses when connected)', async (t) => {
+  const d = await loadDashboard({ data: multiData({ canvas_connected: true }) });
+  t.after(d.close);
+  untickSync(d);
+  assert.equal(visible(d.$('#settings-course-tabs')), true);
+  assert.deepEqual(tabLabels(d), ['CS 61A', 'CS 61C', 'bCourses']);
+  assert.equal(activeTab(d), 'CS 61A');
+  assert.match(d.$('#settings-scope-note').textContent, /CS 61A only/);
+  assert.deepEqual(d.rowTypes(), ['lab', 'homework', 'quiz', 'project'], '61A\'s own types only');
+});
+
+test('each course button shows that course\'s types; bCourses shows only its row', async (t) => {
+  const d = await loadDashboard({ data: multiData({ canvas_connected: true }) });
+  t.after(d.close);
+  untickSync(d);
+  clickTab(d, 'CS 61C');
+  assert.equal(activeTab(d), 'CS 61C');
+  assert.deepEqual(d.rowTypes(), ['lab', 'homework', 'project']);
+  assert.equal(d.$('#course-categories-title').textContent, 'CS 61C Assignment Types');
+  clickTab(d, 'bCourses');
+  assert.deepEqual(d.rowTypes(), ['other']);
+  assert.equal(visible(d.$('#course-categories-section')), false);
+});
+
+test('per-course panels start from the shared settings', async (t) => {
+  const d = await loadDashboard({ data: multiData() });
+  t.after(d.close);
+  untickSync(d);
+  assert.equal(d.$('#days').value, '3');
+  assert.equal(d.$('#cat-homework').checked, false, 'shared homework-off carries over');
+  assert.equal(d.cell('project', 1).checked, true, 'shared project extra carries over');
+  clickTab(d, 'CS 61C');
+  assert.equal(d.$('#cat-homework').checked, false);
+  assert.equal(d.cell('project', 1).checked, true);
+});
+
+test('changes stay with their course, and switching back shows them again', async (t) => {
+  const d = await loadDashboard({ data: multiData() });
+  t.after(d.close);
+  untickSync(d);
+  d.setSlider(1);                 // 61A: 1 day
+  d.$('#cat-homework').click();   // 61A: homework on
+  clickTab(d, 'CS 61C');
+  assert.equal(d.$('#days').value, '3', '61C keeps the shared 3 days');
+  assert.equal(d.$('#cat-homework').checked, false, '61C homework still off');
+  d.cell('lab', 5).click();       // 61C: extra 5-day lab reminder
+  clickTab(d, 'CS 61A');
+  assert.equal(d.$('#days').value, '1');
+  assert.equal(d.$('#cat-homework').checked, true);
+  assert.equal(d.cell('lab', 5).checked, false, '61C\'s extra is not on 61A');
+});
+
+test('per-course save sends each course\'s settings and leaves the shared ones alone', async (t) => {
+  const d = await loadDashboard({ data: multiData({ canvas_connected: true }) });
+  t.after(d.close);
+  untickSync(d);
+  d.setSlider(1);
+  d.cell('project', 3).click();   // 61A: extra 3-day project reminder
+  clickTab(d, 'CS 61C');
+  d.cell('project', 3).click();   // 61C: main (3-day) project reminder off
+  clickTab(d, 'bCourses');
+  d.setSlider(0);
+  const sent = await saveAndGet(d);
+  assert.equal(sent.sync_all_courses, false);
+  assert.equal(sent.days_before, 3, 'shared slider unchanged');
+  assert.deepEqual(sent.main_reminder_off, [], 'shared settings unchanged');
+  assert.deepEqual(Object.keys(sent.course_settings), ['CS61A', 'CS61C', 'BCOURSES']);
+  const a = sent.course_settings.CS61A;
+  const c = sent.course_settings.CS61C;
+  const b = sent.course_settings.BCOURSES;
+  assert.equal(a.days_before, 1);
+  assert.deepEqual(a.extra_reminder_days.project, [3, 1]);
+  assert.deepEqual(a.main_reminder_off, []);
+  assert.equal(c.days_before, 3);
+  assert.deepEqual(c.main_reminder_off, ['project']);
+  assert.equal(b.days_before, 0);
+  assert.deepEqual(Object.keys(b.extra_reminder_days), ['other']);
+});
+
+test('saved per-course settings load with the box unticked', async (t) => {
+  const d = await loadDashboard({ data: multiData({
+    sync_all_courses: false,
+    course_settings: {
+      CS61A: { days_before_deadline: 2, category_prefs: { lab: false, homework: true, quiz: true, project: true },
+        extra_reminder_days: { lab: [], homework: [], quiz: [4], project: [] }, main_reminder_off: [] },
+      CS61C: { days_before_deadline: 5, category_prefs: { lab: true, homework: true, project: true },
+        extra_reminder_days: { lab: [], homework: [], project: [] }, main_reminder_off: ['lab'],
+        release_reminder: false },
+    },
+  }) });
+  t.after(d.close);
+  assert.equal(d.$('#sync-all-courses').checked, false);
+  assert.equal(activeTab(d), 'CS 61A');
+  assert.equal(d.$('#days').value, '2');
+  assert.equal(d.$('#cat-lab').checked, false);
+  assert.equal(d.cell('quiz', 4).checked, true);
+  clickTab(d, 'CS 61C');
+  assert.equal(d.$('#days').value, '5');
+  assert.equal(d.cell('lab', 5).checked, false, 'main lab reminder off for 61C');
+  assert.equal(d.$('#release-reminder').checked, false);
+});
+
+test('ticking the box again goes back to the shared settings', async (t) => {
+  const d = await loadDashboard({ data: multiData() });
+  t.after(d.close);
+  untickSync(d);
+  d.setSlider(0);
+  d.$('#sync-all-courses').click();
+  assert.equal(visible(d.$('#settings-course-tabs')), false);
+  assert.equal(d.$('#days').value, '3', 'shared slider shown again');
+  assert.deepEqual(d.rowTypes(), ['lab', 'homework', 'quiz', 'project', 'other']);
+  const sent = await saveAndGet(d);
+  assert.equal(sent.sync_all_courses, true);
+  assert.equal(sent.days_before, 3);
+  // Per-course settings are still sent (and kept), so unticking again restores them.
+  assert.equal(sent.course_settings.CS61A.days_before, 0);
+});
+
+test('course names are escaped in the buttons', async (t) => {
+  const evil = { ...CS61C, course_code: 'CS61C', display_name: '<img src=x onerror=alert(1)>' };
+  const d = await loadDashboard({ data: multiData({ courses: [CS61A, evil] }) });
+  t.after(d.close);
+  untickSync(d);
+  assert.equal(d.doc.querySelector('#settings-course-tabs img'), null);
+  assert.ok(tabLabels(d).includes('<img src=x onerror=alert(1)>'));
+});
