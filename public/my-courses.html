@@ -509,6 +509,17 @@
         check();
       }
 
+      // "12 students on the Gradescope roster; 8 have AutoRemind accounts and will get reminders."
+      function rosterSummary(roster) {
+        const n = Number(roster.students) || 0;
+        const onRoster = `${n} student${n === 1 ? '' : 's'} on the Gradescope roster`;
+        if (typeof roster.with_accounts !== 'number') return `${onRoster}.`;
+        const m = roster.with_accounts;
+        return m === n
+          ? `${onRoster}, all with AutoRemind accounts, will get reminders.`
+          : `${onRoster}; ${m} ha${m === 1 ? 's an' : 've'} AutoRemind account${m === 1 ? '' : 's'} and will get reminders. Others get reminders once they sign up.`;
+      }
+
       async function readApiResponse(response) {
         const text = await response.text();
         let data;
@@ -1917,7 +1928,7 @@
             const roster = data.roster;
             const rosterNote = roster?.error
               ? ` ${roster.error}`
-              : roster ? ` ${roster.students} student${roster.students === 1 ? '' : 's'} from Gradescope will get reminders.` : '';
+              : roster ? ` ${rosterSummary(roster)}` : '';
             showMessage(`Added assignments to ${data.course.course_name}.${rosterNote}`, 'Assignments added');
           } catch (error) {
             showMessage(error.message || 'Could not add assignments.', 'Adding assignments failed');

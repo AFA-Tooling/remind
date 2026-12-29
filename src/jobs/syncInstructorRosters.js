@@ -53,8 +53,8 @@ export async function syncAllRosters(db, { apply = false, importRoster, log = co
     try {
       const summary = await refreshCourseRoster(db, doc, importRoster);
       synced.push({ course_id: course.course_id, ...summary });
-      log(`  ✓ ${label}: ${summary.students} students (${summary.added} added, ${summary.removed} removed, `
-        + `${summary.in_other_course} in another course), ${summary.submissions} submission statuses`);
+      log(`  ✓ ${label}: ${summary.students} students (${summary.with_accounts} with AutoRemind accounts, `
+        + `${summary.added} added, ${summary.removed} removed), ${summary.submissions} submission statuses`);
     } catch (error) {
       failed.push({ course_id: course.course_id, error: String(error?.message || error) });
       log(`  ✗ ${label}: ${String(error?.message || error).split('\n')[0]}`);

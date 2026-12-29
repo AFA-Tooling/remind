@@ -14,6 +14,7 @@ import re
 import socket
 import sys
 import time
+import weakref
 from collections import Counter
 from datetime import date
 from urllib.parse import urldefrag, urljoin, urlsplit, urlunsplit
@@ -34,6 +35,21 @@ MAX_RATE_LIMIT_RETRIES = 2
 
 
 MAX_RATE_LIMIT_WAIT_SECONDS = 120
+
+
+# Groq limits how many tokens a key may use per minute (8,000 for GROQ_MODEL on the
+# free tier), and one long course page needs more than that. Requests are paced to
+# stay under the limit, using the token counts Groq reports, instead of being sent
+# until Groq refuses them. A key with a higher limit sets GROQ_TOKENS_PER_MINUTE.
+DEFAULT_GROQ_TOKENS_PER_MINUTE = 7500  # a little under the free tier's 8,000
+
+
+# Groq counts a minute as a sliding window; one extra second covers clock drift.
+RATE_WINDOW_SECONDS = 61
+
+
+# Room for the model's answer, which Groq counts too, before its size is known.
+ANSWER_TOKEN_ALLOWANCE = 1000
 
 
 REQUEST_TIMEOUT = (5, 15)
@@ -157,6 +173,28 @@ def _read_response(response):
     return b"".join(chunks)
 
 
+META_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?\s*([a-zA-Z0-9_\-]+)""", re.IGNORECASE)
+
+
+def _page_encoding(response, content_type, body):
+    """The page's text encoding: the server's charset, else the page's <meta charset>, else UTF-8.
+
+    Without a charset in the header, requests assumes ISO-8859-1, which garbles UTF-8
+    dashes and quotes ("10/28–10/30" -> "10/28â€“10/30") in names and date ranges.
+    """
+    if "charset=" in content_type:
+        return response.encoding or "utf-8"
+    declared = META_CHARSET.search(body[:4096])
+    if declared:
+        name = declared.group(1).decode("ascii")
+        try:
+            "".encode(name)
+            return name
+        except LookupError:
+            pass
+    return "utf-8"
+
+
 def _fetch_html(session, url, host, sleep):
     current_url = url
     for redirect_number in range(MAX_REDIRECTS + 1):
@@ -205,7 +243,7 @@ def _fetch_html(session, url, host, sleep):
             if content_type and "html" not in content_type:
                 return None, current_url, 0
             body = _read_response(response)
-            return body.decode(response.encoding or "utf-8", errors="replace"), current_url, len(body)
+            return body.decode(_page_encoding(response, content_type, body), errors="replace"), current_url, len(body)
         finally:
             response.close()
     raise RuntimeError("Course website redirect handling failed.")
@@ -488,18 +526,90 @@ class _RequestTooLarge(Exception):
         self.single_item_error = single_item_error
 
 
+def _tokens_per_minute():
+    try:
+        limit = int(os.environ.get("GROQ_TOKENS_PER_MINUTE", ""))
+    except ValueError:
+        limit = 0
+    return limit if limit > 0 else DEFAULT_GROQ_TOKENS_PER_MINUTE
+
+
+class _TokenWindow:
+    """The tokens this import sent to Groq in the last minute, oldest first."""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.sent = []  # [(sent_at, tokens)]
+
+    def wait_for(self, tokens, now):
+        """Seconds until `tokens` more fit under the limit; 0 when they fit now."""
+        self.sent = [entry for entry in self.sent if entry[0] + RATE_WINDOW_SECONDS > now]
+        used = sum(count for _sent_at, count in self.sent)
+        wait = 0.0
+        for sent_at, count in self.sent:
+            if used + tokens <= self.limit:
+                break
+            used -= count
+            wait = sent_at + RATE_WINDOW_SECONDS - now
+        return max(0.0, wait)
+
+    def record(self, sent_at, tokens):
+        self.sent.append((sent_at, tokens))
+
+
+# One window per Groq client, so each import (and each test) paces only its own requests.
+_TOKEN_WINDOWS = weakref.WeakKeyDictionary()
+
+
+def _token_window(client):
+    try:
+        window = _TOKEN_WINDOWS.get(client)
+        if window is None:
+            window = _TOKEN_WINDOWS[client] = _TokenWindow(_tokens_per_minute())
+        return window
+    except TypeError:  # a client that can't be weakly referenced is not paced
+        return _TokenWindow(_tokens_per_minute())
+
+
+def _estimated_tokens(system_prompt, user_content):
+    # About four characters per token for this English and JSON text.
+    return (len(system_prompt) + len(user_content)) // 4 + ANSWER_TOKEN_ALLOWANCE
+
+
+def _reported_tokens(completion, estimate):
+    total = getattr(getattr(completion, "usage", None), "total_tokens", None)
+    return total if isinstance(total, int) and total > 0 else estimate
+
+
+def _rate_limit_wait_error(wait):
+    return RuntimeError(
+        "WEBSITE_IMPORT_RATE_LIMIT_ERROR: Waiting for Groq's per-minute token limit "
+        f"would pass the import's time budget. Retry after {max(1, int(wait + 0.999))} seconds."
+    )
+
+
 def _groq_request(client, system_prompt, user_content, *, sleep, deadline, clock,
                   max_completion_tokens):
-    """One JSON-mode Groq call with rate-limit retries and classified errors.
+    """One JSON-mode Groq call, paced under the per-minute token limit, with
+    rate-limit retries and classified errors.
 
     Raises _RequestTooLarge when the request or its answer is too big (so the caller
     can split its input), and RuntimeError with a WEBSITE_IMPORT_* marker otherwise.
     """
     model = GROQ_MODEL
+    window = _token_window(client)
+    estimate = _estimated_tokens(system_prompt, user_content)
     rate_limit_retries = 0
     while True:
+        wait = window.wait_for(estimate, clock())
+        if wait > 0:
+            if deadline is not None and clock() + wait + GROQ_REQUEST_TIMEOUT_SECONDS > deadline:
+                raise _rate_limit_wait_error(wait)
+            _progress(f"Web sync is waiting {int(wait + 0.999)} seconds for Groq's per-minute limit")
+            sleep(wait)
+        sent_at = clock()
         try:
-            return client.chat.completions.create(
+            completion = client.chat.completions.create(
                 model=model,
                 messages=[
                     {"role": "system", "content": system_prompt},
@@ -510,6 +620,8 @@ def _groq_request(client, system_prompt, user_content, *, sleep, deadline, clock
                 reasoning_effort="low",
                 max_completion_tokens=max_completion_tokens,
             )
+            window.record(sent_at, _reported_tokens(completion, estimate))
+            return completion
         except Exception as error:
             status_code = getattr(error, "status_code", None)
             error_code = clean_text(getattr(error, "code", ""))[:80]
@@ -531,6 +643,9 @@ def _groq_request(client, system_prompt, user_content, *, sleep, deadline, clock
                         f"is exhausted. Retry after {retry_delay} seconds or use a "
                         "model with available quota."
                     ) from error
+                # Groq's suggested wait can be too short to free room for this
+                # request; wait at least until this import's own last minute has.
+                retry_delay = max(retry_delay, int(window.wait_for(estimate, clock()) + 0.999))
                 fits_budget = deadline is None or clock() + retry_delay < deadline
                 if (
                     rate_limit_retries < MAX_RATE_LIMIT_RETRIES
@@ -1642,6 +1757,12 @@ def _recheck_skipped_lines(lines, cited, term, page_url, client, sleep, deadline
         except _RequestTooLarge:
             _log(f"recheck: {len(wanted)} line(s) too large to send again")
             continue
+        except RuntimeError as error:
+            # Like running out of time: the recheck is extra, so keep the first reading.
+            if "WEBSITE_IMPORT_RATE_LIMIT_ERROR:" not in str(error):
+                raise
+            _log("recheck: skipped, Groq's rate limit leaves no time")
+            break
         found += [item for item in answer if item["line"] in wanted]
     _log(f"recheck: {len(skipped)} line(s) named graded work but gave no item; "
          f"model listed {len(found)} item(s) from them")

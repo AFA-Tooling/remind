@@ -94,6 +94,10 @@ export function dueDay(due) {
   if (!due) return null;
   const text = String(due);
   if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  // A date and time with no time zone is already Berkeley time (the same rule
+  // the reminder job uses); new Date() would read it in the server's own zone.
+  const naive = /^(\d{4}-\d{2}-\d{2})[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.exec(text);
+  if (naive) return naive[1];
   const parsed = new Date(text);
   if (Number.isNaN(parsed.getTime())) {
     const dateOnly = /\d{4}-\d{2}-\d{2}/.exec(text);

@@ -5,7 +5,7 @@
  *
  *   deadlines/{CODE__Assignment_Name}          course_code, assignment_code, assignment_name, due, release, updated_at
  *   assignment_resources/{CODE__code__name}    course_code, assignment_code, assignment_name, resource_type, resource_name, link
- *   class_roster/{lowercase email}             name, email, course_code, updated_at
+ *   class_roster/{lowercase email}             name, email, course_codes (every course), course_code (one of them), updated_at
  *   assignment_submissions/{...}               assignment_name, name, sid, email, status, course_code, updated_at
  *   course_configs/{CODE}                      the course, shaped like a courses.json entry (types, rules, features)
  *
@@ -18,8 +18,11 @@ import {
   INSTRUCTOR_COURSES_COLLECTION,
   assignmentTypeFor,
   assignmentTypes,
+  getCourse,
   listCourseCodes,
+  mergeCategoryPrefs,
   registerCourse,
+  studentCourseCodes,
 } from '../../shared/courses.js';
 
 const BATCH_LIMIT = 400;
@@ -321,6 +324,17 @@ export async function syncCourseSubmissions(db, courseCode, submissions, targets
   return records.size;
 }
 
+// Students' "other" settings row (extra_reminder_days.other, main_reminder_off)
+// is for bCourses assignments. A course's own "Other" type gets a different key
+// so the two never share settings. Shown to students as "Other".
+export const COURSE_OTHER_CATEGORY = { id: 'misc', name: 'Misc', label: 'Other' };
+
+/** A course category for an assignment type, plus the type it came from. */
+function courseCategoryFor(type) {
+  const category = type.id === 'other' ? { ...COURSE_OTHER_CATEGORY } : { ...type };
+  return { ...category, type_id: type.id };
+}
+
 /**
  * The course as a courses.json entry: the types its items use (from the shared
  * list, so ids match CS61A/CS10/CS61C) and an exact-name rule per type, so the
@@ -338,7 +352,7 @@ export function courseConfigFor(course, courseCode, assignments, now = new Date(
   }
   const categories = assignmentTypes()
     .filter(type => namesByType.has(type.id))
-    .map(({ id, name, label }) => ({ id, name, label }));
+    .map(({ id, name, label }) => courseCategoryFor({ id, name, label }));
   return {
     display_name: course.course_name || courseCode,
     gradescope_course_id: course.gradescope_course_id || null,
@@ -346,11 +360,11 @@ export function courseConfigFor(course, courseCode, assignments, now = new Date(
     matchers: categories.map(category => ({
       category: category.id,
       match: 'exact',
-      patterns: [...namesByType.get(category.id)].sort(),
+      patterns: [...namesByType.get(category.type_id)].sort(),
     })),
     non_assignment_tabs: [],
     ingest_unmatched: 'skip',
-    reminder_unmatched: categories[0]?.id || 'other',
+    reminder_unmatched: categories[0]?.id || COURSE_OTHER_CATEGORY.id,
     // Instructor courses have no release dates yet, so no release reminders.
     features: {},
     source: 'instructor',
@@ -381,20 +395,76 @@ export async function publishCourseToStudents(db, courseDoc) {
 /** Removes everything a deleted course put in the student records. */
 export async function removeCourseFromStudents(db, courseCode) {
   if (!courseCode || listCourseCodes().includes(courseCode)) return;
-  for (const name of ['deadlines', 'assignment_resources', 'class_roster', 'assignment_submissions']) {
+  for (const name of ['deadlines', 'assignment_resources', 'assignment_submissions']) {
     await replaceCourseDocs(db, name, courseCode, new Map());
   }
+  // Roster entries can list other courses too: drop only this one.
+  await syncCourseRoster(db, courseCode, []);
   await db.collection(INSTRUCTOR_COURSES_COLLECTION).doc(courseCode).delete();
   registerCourse(courseCode, null);
 }
 
+// Same rules as decide_roster_entry / decide_roster_prune / decide_course_code_clear
+// in services/gradesync_input/sync_student_courses.py (the Google Sheet roster
+// sync): keep the two in sync.
+
+/** Keep the legacy course_code if it's still one of the courses, else the first. */
+function pickLegacyCode(current, codes) {
+  const normalized = String(current || '').trim().toUpperCase();
+  return codes.includes(normalized) ? normalized : (codes[0] || '');
+}
+
+/** Fields for a roster doc whose student is on courseCode's roster. */
+export function decideRosterEntry(existing, courseCode, name, email, now) {
+  const codes = studentCourseCodes(existing || {});
+  const code = String(courseCode).trim().toUpperCase();
+  if (!codes.includes(code)) codes.push(code);
+  return { name, email, course_codes: codes, course_code: pickLegacyCode(existing?.course_code, codes), updated_at: now };
+}
+
+/**
+ * A roster doc's student is no longer on courseCode's roster: ['keep'] if they
+ * weren't in it, ['delete'] if it was their only course, or ['update', patch].
+ */
+export function decideRosterPrune(existing, courseCode, now) {
+  const code = String(courseCode).trim().toUpperCase();
+  const codes = studentCourseCodes(existing || {});
+  if (!codes.includes(code)) return ['keep'];
+  const remaining = codes.filter(c => c !== code);
+  if (!remaining.length) return ['delete'];
+  return ['update', { course_codes: remaining, course_code: pickLegacyCode(existing?.course_code, remaining), updated_at: now }];
+}
+
+/** A student doc's fields once courseCode is removed from it, or null. */
+export function decideCourseCodeClear(student, courseCode, now) {
+  if (!student || student.course_code_pinned) return null;
+  const code = String(courseCode).trim().toUpperCase();
+  const codes = studentCourseCodes(student);
+  if (!codes.includes(code)) return null;
+  const remaining = codes.filter(c => c !== code);
+  const patch = { course_codes: remaining };
+  const legacy = pickLegacyCode(student.course_code, remaining);
+  if (String(student.course_code || '').trim() !== legacy) {
+    patch.course_code = legacy;
+    if (legacy && getCourse(legacy)) patch.category_prefs = mergeCategoryPrefs(legacy, student.category_prefs);
+  }
+  patch.updated_at = now;
+  return patch;
+}
+
 /**
  * Writes the course's roster to class_roster, like the Google Sheet roster sync.
- * A student already on another course's roster is left there (students have
- * one course; an existing course's sheet stays in charge of its students).
- * Students no longer on this roster are removed from it.
+ * One doc per student across all courses: this course is added to each listed
+ * student's course_codes (a student can be in several courses), and removed
+ * from students no longer on this roster, whose doc is deleted only when no
+ * course is left. Their students doc drops the course too, so they stop
+ * getting its reminders.
+ *
+ * Returns how many students are on the roster, how many have an AutoRemind
+ * account (only they get reminders), and the counts added and removed.
  */
 export async function syncCourseRoster(db, courseCode, students, now = new Date().toISOString()) {
+  const code = String(courseCode || '').trim().toUpperCase();
   const byEmail = new Map();
   for (const student of students) {
     const email = String(student?.email || '').trim();
@@ -403,32 +473,58 @@ export async function syncCourseRoster(db, courseCode, students, now = new Date(
   }
   const operations = [];
   let added = 0;
-  let inOtherCourse = 0;
+  let withAccounts = 0;
   const keys = [...byEmail.keys()];
   for (let offset = 0; offset < keys.length; offset += 100) {
-    const refs = keys.slice(offset, offset + 100).map(key => db.collection('class_roster').doc(key));
-    const snaps = await Promise.all(refs.map(ref => ref.get()));
+    const chunk = keys.slice(offset, offset + 100);
+    const refs = chunk.map(key => db.collection('class_roster').doc(key));
+    const [snaps, accounts] = await Promise.all([
+      Promise.all(refs.map(ref => ref.get())),
+      // Student docs are keyed by login email; check it as given and lowercased.
+      Promise.all(chunk.map(async (key) => {
+        const given = byEmail.get(key).email;
+        const snap = await db.collection('students').doc(given).get();
+        return snap.exists || given === key ? snap : db.collection('students').doc(key).get();
+      })),
+    ]);
     snaps.forEach((snap, index) => {
-      const key = keys[offset + index];
-      const current = snap.exists ? String(snap.data()?.course_code || '') : '';
-      if (current && current !== courseCode) {
-        inOtherCourse += 1;
-        byEmail.delete(key);
-        return;
-      }
-      if (!current) added += 1;
-      const { name, email } = byEmail.get(key);
-      operations.push(batch => batch.set(refs[index], { name, email, course_code: courseCode, updated_at: now }, { merge: true }));
+      const existing = snap.exists ? snap.data() : null;
+      if (!studentCourseCodes(existing || {}).includes(code)) added += 1;
+      const { name, email } = byEmail.get(chunk[index]);
+      const record = decideRosterEntry(existing, code, name, email, now);
+      operations.push(batch => batch.set(refs[index], record, { merge: true }));
     });
+    withAccounts += accounts.filter(snap => snap.exists).length;
   }
-  const existing = await db.collection('class_roster').where('course_code', '==', courseCode).get();
+
+  // This course's current roster docs, in either shape.
+  const [byList, byLegacy] = await Promise.all([
+    db.collection('class_roster').where('course_codes', 'array-contains', code).get(),
+    db.collection('class_roster').where('course_code', '==', code).get(),
+  ]);
+  const current = new Map();
+  for (const doc of [...byList.docs, ...byLegacy.docs]) current.set(doc.id, doc);
   let removed = 0;
-  for (const doc of existing.docs) {
-    if (!byEmail.has(doc.id)) {
-      removed += 1;
-      operations.push(batch => batch.delete(doc.ref));
+  for (const [docId, doc] of current) {
+    if (byEmail.has(docId)) continue;
+    const [action, patch] = decideRosterPrune(doc.data(), code, now);
+    if (action === 'keep') continue;
+    removed += 1;
+    operations.push(batch => (action === 'delete' ? batch.delete(doc.ref) : batch.set(doc.ref, patch, { merge: true })));
+    // Student docs are keyed by login email: try the roster's email as given, then lowercased.
+    const given = String(doc.data()?.email || '').trim();
+    let studentRef = db.collection('students').doc(given || docId);
+    let studentSnap = await studentRef.get();
+    if (!studentSnap.exists && given && given !== docId) {
+      studentRef = db.collection('students').doc(docId);
+      studentSnap = await studentRef.get();
+    }
+    const studentPatch = studentSnap.exists ? decideCourseCodeClear(studentSnap.data(), code, now) : null;
+    if (studentPatch) {
+      const ref = studentRef;
+      operations.push(batch => batch.set(ref, studentPatch, { merge: true }));
     }
   }
   await commitInBatches(db, operations);
-  return { students: byEmail.size, added, removed, in_other_course: inOtherCourse, emails: new Set(byEmail.keys()) };
+  return { students: byEmail.size, with_accounts: withAccounts, added, removed, emails: new Set(byEmail.keys()) };
 }

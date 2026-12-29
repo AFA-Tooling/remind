@@ -133,6 +133,28 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(url, "https://course.example.edu/")
         self.assertEqual(session.requested, ["https://course.example.edu/"])
 
+    def test_pages_without_a_charset_header_are_read_as_utf8_or_their_meta_charset(self):
+        def page(body, content_type, encoding):
+            response = _FakeResponse(headers={"Content-Type": content_type})
+            response.body = body
+            response.encoding = encoding  # what requests reports for this header
+            return response
+
+        cases = [
+            # No charset in the header: requests says ISO-8859-1, but the page is UTF-8.
+            (page("<p>Quest 10/28–10/30</p>".encode("utf-8"), "text/html", "ISO-8859-1"), "Quest 10/28–10/30"),
+            # The page declares its own encoding.
+            (page('<meta charset="windows-1252"><p>Lab “4”</p>'.encode("cp1252"), "text/html", "ISO-8859-1"),
+             "Lab “4”"),
+            # A charset in the header is trusted.
+            (page("<p>Café</p>".encode("latin-1"), "text/html; charset=ISO-8859-1", "ISO-8859-1"), "Café"),
+        ]
+        for response, expected in cases:
+            session = _FakeSession({"https://course.example.edu/": response})
+            with patch("website_import._assert_public_host"):
+                html, _url = fetch_page("https://course.example.edu/", session=session, sleep=lambda _d: None)
+            self.assertIn(expected, html)
+
     def test_a_missing_starting_page_is_an_error(self):
         with patch("website_import._assert_public_host"):
             with self.assertRaisesRegex(RuntimeError, "starting course website URL returned HTTP 404"):
@@ -841,6 +863,120 @@ class MergeSameDeliverableTests(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["html_url"], self.PAGE + "hw/hw05/")
         self.assertEqual([r["link"] for r in result[0]["resources"]], ["https://x.edu/s"])
+
+
+class _MeteredGroq:
+    """Fake Groq client that reports token usage, with an optional scripted failure first."""
+
+    def __init__(self, tokens_per_answer, *failures):
+        self.tokens_per_answer = tokens_per_answer
+        self.failures = list(failures)
+        self.sent_at = []
+        self.clock = None
+        self.chat = type("Chat", (), {"completions": self})()
+
+    def create(self, **_kwargs):
+        self.sent_at.append(self.clock())
+        if self.failures:
+            raise self.failures.pop(0)
+        message = type("Message", (), {"content": json.dumps({"items": []})})()
+        choice = type("Choice", (), {"message": message, "finish_reason": "stop"})()
+        usage = type("Usage", (), {"total_tokens": self.tokens_per_answer})()
+        return type("Completion", (), {"choices": [choice], "usage": usage})()
+
+
+class _FakeTime:
+    def __init__(self):
+        self.now = 1000.0
+        self.slept = []
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+class GroqPacingTests(unittest.TestCase):
+    def setUp(self):
+        self.time = _FakeTime()
+        patcher = patch.dict("website_import.os.environ", {}, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in ("_log", "_progress"):
+            muted = patch(f"website_import.{name}")
+            muted.start()
+            self.addCleanup(muted.stop)
+
+    # About 3,500 tokens of page plus the answer allowance: one cs61a.org part.
+    def request(self, client, deadline=None, content="x" * 14000):
+        import website_import
+        client.clock = self.time.clock
+        return website_import._groq_request(
+            client, "system", content, sleep=self.time.sleep, deadline=deadline,
+            clock=self.time.clock, max_completion_tokens=100,
+        )
+
+    def test_a_request_that_would_pass_the_minute_limit_waits_for_room(self):
+        # Like cs61a.org on the free tier: about 4,300 tokens a request, 7,500 a minute.
+        client = _MeteredGroq(4300)
+        self.request(client)
+        self.time.now += 10
+        self.request(client)
+        self.assertEqual(self.time.slept, [51])  # until the first request leaves the minute
+        self.assertEqual(client.sent_at[1] - client.sent_at[0], 61)
+
+    def test_requests_that_fit_in_the_minute_are_not_delayed(self):
+        client = _MeteredGroq(1400)  # 1,400 + 1,400 + a 4,501-token estimate fits in 7,500
+        for _ in range(3):
+            self.request(client)
+        self.assertEqual(self.time.slept, [])
+
+    def test_a_key_with_a_higher_limit_sets_it(self):
+        client = _MeteredGroq(4300)
+        with patch.dict("website_import.os.environ", {"GROQ_TOKENS_PER_MINUTE": "30000"}):
+            for _ in range(3):
+                self.request(client)
+        self.assertEqual(self.time.slept, [])
+
+    def test_a_rate_limit_waits_for_this_imports_minute_not_only_groqs_hint(self):
+        # Groq said 6 seconds three times in a row on a real run; that was too short.
+        client = _MeteredGroq(4300, _ProviderError(
+            429, "rate_limit_exceeded", "Rate limit reached ... Please try again in 6s. Retry after 6 seconds."))
+        self.request(client)
+        self.time.now += 5
+        # The second request is paced first, so the scripted refusal comes after the wait.
+        client.failures.append(_ProviderError(
+            429, "rate_limit_exceeded", "Rate limit reached. Retry after 6 seconds."))
+        self.request(client)
+        self.assertGreaterEqual(sum(self.time.slept), 6)
+
+    def test_a_wait_past_the_time_budget_fails_as_busy_without_waiting(self):
+        client = _MeteredGroq(4300)
+        self.request(client)
+        with self.assertRaisesRegex(RuntimeError, "WEBSITE_IMPORT_RATE_LIMIT_ERROR:.*time budget"):
+            self.request(client, deadline=self.time.now + 30)
+        self.assertEqual(self.time.slept, [])
+        self.assertEqual(len(client.sent_at), 1)
+
+    def test_the_recheck_is_skipped_rather_than_failing_the_import(self):
+        import website_import
+        page = """
+        <html><body><main><table>
+          <tr><td>Fri 10/23</td><td>Practice Midterm</td><td>MIDTERM 1</td></tr>
+        </table></main></body></html>
+        """
+        lines, links = page_lines(page, "https://cs10.example.org/fa26/")
+        client = _MeteredGroq(7000)  # the first reading leaves no room this minute
+        client.clock = self.time.clock
+        assignments, _listed = website_import.extract_assignments_from_page(
+            lines, links, "https://cs10.example.org/fa26/", "Fall 2026", client, self.time.sleep,
+            deadline=self.time.now + 45, clock=self.time.clock,
+        )
+        self.assertEqual(len(client.sent_at), 1)  # the recheck was not sent
+        self.assertEqual(self.time.slept, [])
+        self.assertEqual([a["title"] for a in assignments], ["Midterm 1"])  # the safety net still lists it
 
 
 if __name__ == "__main__":

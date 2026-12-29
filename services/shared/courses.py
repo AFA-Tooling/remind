@@ -113,6 +113,128 @@ def default_category_prefs(course_code: Optional[str] = None) -> Dict[str, bool]
     return prefs
 
 
+def merge_category_prefs(course_code: Optional[str], existing: Any) -> Dict[str, bool]:
+    """Saved prefs reshaped onto the course's category set (mirrors mergeCategoryPrefs in courses.js).
+
+    Keys the course doesn't have are dropped; categories with no saved value are on.
+    """
+    saved = existing if isinstance(existing, dict) else {}
+    return {cat_id: saved.get(cat_id) is not False for cat_id in default_category_prefs(course_code)}
+
+
+# ---------------------------------------------------------------------------
+# Reading a student's courses and their reminder settings.
+#
+# Student docs are moving from one course per student to several:
+#
+#   old shape:  course_code: "CS61A"
+#   new shape:  course_codes: ["CS61A", "CS61C"]   (course_code is still kept,
+#                                                  set to one of the courses)
+#
+# Reminder settings: the top-level fields of the doc (days_before_deadline,
+# category_prefs, extra_reminder_days, main_reminder_off, project_early_reminder,
+# release_reminder) are the student's "all courses" settings. A student in two
+# or more courses can untick "Use the same settings for all my courses"
+# (sync_all_courses: False); each course then uses its own entry in
+# course_settings, keyed by course code, plus BCOURSES_SETTINGS_KEY for bCourses
+# assignments. A course without an entry falls back to the top-level settings.
+# See student_settings_for().
+#
+# Production holds the old shape until every student has synced, so readers go
+# through these helpers, which accept both. Mirrored in src/shared/courses.js -
+# keep the two in sync.
+# ---------------------------------------------------------------------------
+
+
+def _normalize_code(code: Any) -> str:
+    return str(code or "").strip().upper()
+
+
+def student_course_codes(student: Dict[str, Any]) -> List[str]:
+    """Every course the student is enrolled in, normalized and de-duplicated.
+
+    The new `course_codes` list wins whenever it exists, even if empty, so a
+    stale legacy `course_code` can't re-enroll a student who was removed from
+    every course. Without the list, falls back to the legacy single `course_code`.
+    """
+    codes = student.get("course_codes")
+    if not isinstance(codes, list):
+        codes = [student.get("course_code")]
+    result: List[str] = []
+    for code in codes:
+        normalized = _normalize_code(code)
+        if normalized and normalized not in result:
+            result.append(normalized)
+    return result
+
+
+# Key in course_settings for bCourses (Canvas) assignments. Not a course code,
+# so it can never collide with a real one.
+BCOURSES_SETTINGS_KEY = "BCOURSES"
+
+# Fields a course_settings entry can override.
+COURSE_SETTING_FIELDS = (
+    "days_before_deadline",
+    "category_prefs",
+    "extra_reminder_days",
+    "main_reminder_off",
+    "project_early_reminder",
+    "release_reminder",
+)
+
+
+def uses_per_course_settings(student: Dict[str, Any]) -> bool:
+    """True when the student keeps separate settings for each course.
+
+    Only an explicit sync_all_courses False counts, and only for students in two
+    or more courses: the settings page shows per-course settings only then, so a
+    student who drops to one course goes back to the settings they can see.
+    """
+    return student.get("sync_all_courses") is False and len(student_course_codes(student)) >= 2
+
+
+def student_settings_for(student: Dict[str, Any], key: Optional[str]) -> Dict[str, Any]:
+    """The student doc as the reminder job should see it for one course.
+
+    `key` is a course code, or BCOURSES_SETTINGS_KEY for bCourses assignments.
+    With per-course settings on and a saved entry for that key, the entry's
+    fields replace the top-level ones; everything else (email, channels,
+    offsets) is untouched. Otherwise the student doc is returned as is.
+    """
+    if not uses_per_course_settings(student):
+        return student
+    all_settings = student.get("course_settings")
+    if not isinstance(all_settings, dict):
+        return student
+    entry = all_settings.get(_normalize_code(key))
+    if not isinstance(entry, dict):
+        return student
+    view = dict(student)
+    for field in COURSE_SETTING_FIELDS:
+        if field in entry:
+            view[field] = entry[field]
+    return view
+
+
+def student_course_prefs(student: Dict[str, Any], course_code: Optional[str]) -> Dict[str, Any]:
+    """The student's reminder settings, applied to one of their courses.
+
+    Uses that course's own settings when the student keeps separate ones (see
+    student_settings_for), otherwise the shared top-level ones. Category prefs are reshaped onto this
+    course's categories: a category the student turned off stays off wherever
+    it exists, and a category their settings don't mention is on. Release
+    reminders are on unless explicitly False, early reminders only if True:
+    the rules the reminder pipeline has always used.
+    """
+    code = _normalize_code(course_code)
+    settings = student_settings_for(student, code)
+    return {
+        "category_prefs": merge_category_prefs(code, settings.get("category_prefs")),
+        "project_early_reminder": settings.get("project_early_reminder") is True,
+        "release_reminder": settings.get("release_reminder") is not False,
+    }
+
+
 def _matcher_hits(name: str, matcher: Dict[str, Any]) -> bool:
     patterns = [str(p).lower() for p in matcher_keywords(matcher) if p]
     if not patterns:
@@ -164,6 +286,17 @@ def categorize_assignment(
     if unmatched is None or unmatched == "skip":
         return None
     return category_name(course, str(unmatched)) or str(unmatched).capitalize()
+
+
+def reminders_off_for_category(course_code: Optional[str], category: Optional[str]) -> bool:
+    """True for categories we never send reminders for (courses.json
+    no_reminder_categories, e.g. midterms). They are still matched so they
+    don't fall through to reminder_unmatched and get reminded as projects."""
+    course = get_course(course_code) or get_course(default_course_code())
+    if not course or not category:
+        return False
+    off = {str(c).strip().lower() for c in course.get("no_reminder_categories") or []}
+    return str(category).strip().lower() in off
 
 
 def should_apply_project_early(

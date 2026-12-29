@@ -59,10 +59,13 @@ function makeDb(role = 'instructor') {
                 },
               },
             }));
-          selected = selected.filter(doc => doc.data[field] === value);
+          const matches = (doc, f, op, v) => (op === 'array-contains'
+            ? Array.isArray(doc.data[f]) && doc.data[f].includes(v)
+            : doc.data[f] === v);
+          selected = selected.filter(doc => matches(doc, field, _op, value));
           return {
             where(nextField, _nextOp, nextValue) {
-              selected = selected.filter(doc => doc.data[nextField] === nextValue);
+              selected = selected.filter(doc => matches(doc, nextField, _nextOp, nextValue));
               return this;
             },
             limit(count) {
@@ -2569,7 +2572,7 @@ test('a published instructor course reaches its students through the existing re
   const { syncStudentCourseFromRoster } = await import('../students/syncCourse.js');
   const { getStudentDeadlines } = await import('../deadlines/get.js');
   const db = makeDb();
-  // A student who belongs to a sheet-run course stays there.
+  // A student in a sheet-run course keeps it and gets this course too.
   db._docs.set('class_roster/other@berkeley.edu', { name: 'Other', email: 'other@berkeley.edu', course_code: 'CS61A' });
   db._docs.set('students/Ana@berkeley.edu', { email: 'Ana@berkeley.edu', course_code: 'CS61A' });
   const deps = {
@@ -2606,7 +2609,8 @@ test('a published instructor course reaches its students through the existing re
   }, finalizeRes, deps);
   assert.equal(finalizeRes.statusCode, 200);
   assert.equal(finalizeRes.body.course.course_code, 'CS70-FA26');
-  assert.deepEqual(finalizeRes.body.roster, { students: 1, added: 1, removed: 0, in_other_course: 1, submissions: 0 });
+  // Both students are on the roster; only Ana has an AutoRemind account.
+  assert.deepEqual(finalizeRes.body.roster, { students: 2, with_accounts: 1, added: 2, removed: 0, submissions: 0 });
 
   // The same records a hand-set-up course has.
   const homework = db._docs.get('deadlines/CS70-FA26__Homework_1');
@@ -2619,12 +2623,15 @@ test('a published instructor course reaches its students through the existing re
     updated_at: undefined,
   });
   assert.equal(db._docs.get('deadlines/CS70-FA26__Lab_1').due, '2026-09-02T23:59:00');
+  assert.deepEqual(db._docs.get('class_roster/ana@berkeley.edu').course_codes, ['CS70-FA26']);
   assert.equal(db._docs.get('class_roster/ana@berkeley.edu').course_code, 'CS70-FA26');
-  assert.equal(db._docs.get('class_roster/other@berkeley.edu').course_code, 'CS61A');
+  assert.deepEqual(db._docs.get('class_roster/other@berkeley.edu').course_codes, ['CS61A', 'CS70-FA26']);
+  assert.equal(db._docs.get('class_roster/other@berkeley.edu').course_code, 'CS61A', 'legacy course stays put');
 
   // The existing student code moves the student into the course and shows its deadlines.
   const synced = await syncStudentCourseFromRoster(db, 'Ana@berkeley.edu');
   assert.equal(synced.courseCode, 'CS70-FA26');
+  assert.deepEqual(synced.courseCodes, ['CS70-FA26']);
   const shown = await getStudentDeadlines(db, 'Ana@berkeley.edu');
   assert.deepEqual(shown.data.map(item => item.assignment_name), ['Lab 1', 'Homework 1']);
 
@@ -2646,8 +2653,11 @@ test('a published instructor course reaches its students through the existing re
   await handler({ method: 'DELETE', body: { course_id: courseId } }, deleteRes, deps);
   assert.equal(deleteRes.statusCode, 200);
   assert.equal([...db._docs.keys()].some(key => key.startsWith('deadlines/CS70-FA26')), false);
-  assert.equal(db._docs.has('class_roster/ana@berkeley.edu'), false);
+  assert.equal(db._docs.has('class_roster/ana@berkeley.edu'), false, 'only course gone: roster entry deleted');
+  assert.deepEqual(db._docs.get('class_roster/other@berkeley.edu').course_codes, ['CS61A'], 'other course kept');
   assert.equal(db._docs.get('class_roster/other@berkeley.edu').course_code, 'CS61A');
+  // Ana's account no longer lists the deleted course.
+  assert.deepEqual(db._docs.get('students/Ana@berkeley.edu').course_codes, []);
 });
 
 test('a Gradescope course already set up in AutoRemind cannot be created again', async () => {
@@ -2708,7 +2718,7 @@ test('students who submitted on Gradescope get no more reminders for that assign
         submissions: [
           { assignment_id: '11', email: 'Ana@berkeley.edu', name: 'Ana Lee', sid: '1', status: 'Ungraded' },
           { assignment_id: '11', email: 'bo@berkeley.edu', name: 'Bo Kim', sid: null, status: 'Missing' },
-          // On another course's roster: never written for this course.
+          // Also in another course: written for this course too.
           { assignment_id: '11', email: 'cy@berkeley.edu', name: 'Cy', sid: null, status: 'Graded' },
         ],
       };
@@ -2722,13 +2732,18 @@ test('students who submitted on Gradescope get no more reminders for that assign
   await handler({ method: 'PUT', body: { action: 'finalize', course_id: courseId, approved_assignment_ids: ['11', '12'] } }, finalizeRes, deps);
   assert.equal(finalizeRes.statusCode, 200);
   assert.deepEqual(askedFor.sort(), ['11', '12']);
-  assert.equal(finalizeRes.body.roster.submissions, 2);
+  assert.equal(finalizeRes.body.roster.submissions, 3);
+  assert.deepEqual(db._docs.get('class_roster/cy@berkeley.edu').course_codes, ['CS61A', 'EECS16A-FA99']);
 
   // The records the reminder job reads: (email, assignment name) -> status.
   const submissions = [...db._docs.entries()].filter(([key]) => key.startsWith('assignment_submissions/'));
   assert.deepEqual(
     submissions.map(([, record]) => [record.email, record.assignment_name, record.status, record.course_code]).sort(),
-    [['Ana@berkeley.edu', 'Homework 1', 'Ungraded', 'EECS16A-FA99'], ['bo@berkeley.edu', 'Homework 1', 'Missing', 'EECS16A-FA99']],
+    [
+      ['Ana@berkeley.edu', 'Homework 1', 'Ungraded', 'EECS16A-FA99'],
+      ['bo@berkeley.edu', 'Homework 1', 'Missing', 'EECS16A-FA99'],
+      ['cy@berkeley.edu', 'Homework 1', 'Graded', 'EECS16A-FA99'],
+    ],
   );
 
   // Deleting the course removes its submission records too.

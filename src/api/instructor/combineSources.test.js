@@ -294,3 +294,13 @@ test('different website deliverables of one project are not merged into one item
   ]);
   assert.deepEqual(removedIds, ['e']);
 });
+
+test('a due time with no time zone is Berkeley time, whatever zone the server is in', async () => {
+  const { dueDay } = await import('./combineSources.js');
+  assert.equal(dueDay('2026-09-17T23:59'), '2026-09-17');
+  assert.equal(dueDay('2026-09-17T00:30:00'), '2026-09-17');
+  assert.equal(dueDay('2026-09-17 08:00'), '2026-09-17');
+  // With a zone, it's converted to Berkeley's day.
+  assert.equal(dueDay('2026-09-18T05:00:00Z'), '2026-09-17');
+  assert.equal(dueDay('2026-09-17T23:59:00-07:00'), '2026-09-17');
+});
