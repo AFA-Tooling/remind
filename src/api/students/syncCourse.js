@@ -8,6 +8,7 @@
 import {
   defaultCategoryPrefs,
   getCourse,
+  loadCourse,
   mergeCategoryPrefs,
   studentCourseCodes,
 } from '../../shared/courses.js';
@@ -71,6 +72,10 @@ export async function syncStudentCourseFromRoster(db, email, existingData = null
     const snap = await studentRef.get();
     data = snap.exists ? snap.data() : null;
   }
+  // Instructor-created courses' types and settings, for everything after this
+  // (every course on the roster and on the student doc).
+  const toLoad = new Set([...rosterCodes, ...studentCourseCodes(data || {})]);
+  for (const code of toLoad) await loadCourse(db, code);
 
   if (!data) {
     return {

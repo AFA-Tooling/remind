@@ -13,9 +13,13 @@ const PUBLIC = (name) => fileURLToPath(new URL(`../../public/${name}`, import.me
 
 // Same header/footer injection src/server.js does; the page needs elements
 // from both (e.g. #unsubscribe-link) or its script stops early.
+// jsdom doesn't fetch external scripts, so the page's own helper script
+// (course-progress.js) is inlined, as a browser would load it.
 const PAGE_HTML = readFileSync(PUBLIC('index.html'), 'utf8')
   .replace('<!-- HEADER -->', readFileSync(PUBLIC('_header.html'), 'utf8'))
-  .replace('<!-- FOOTER -->', readFileSync(PUBLIC('_footer.html'), 'utf8'));
+  .replace('<!-- FOOTER -->', readFileSync(PUBLIC('_footer.html'), 'utf8'))
+  .replace('<script src="course-progress.js"></script>',
+    () => `<script>${readFileSync(PUBLIC('course-progress.js'), 'utf8')}</script>`);
 
 const CS61A = {
   course_code: 'CS61A',
@@ -76,6 +80,10 @@ async function loadDashboard({ data = studentData(), getStatus = 200, holdSaves 
         user,
         _auth: {},
         getToken: async () => 'token',
+        // The page asks the account's role (student or instructor) before
+        // showing settings; these tests are all about the student view.
+        getAccountRole: async () => 'student',
+        canBeInstructor: false,
         onAuthStateChange(cb) {
           cb(null, null, true); // like the real auth.js: "loading" first
           setTimeout(() => cb(user, { user }, false), 0);

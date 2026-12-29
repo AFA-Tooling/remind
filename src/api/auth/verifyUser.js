@@ -15,7 +15,12 @@ export async function verifyUserAuth(req) {
       getDb();
     }
     const decoded = await getAuth().verifyIdToken(token);
-    return { authorized: true, email: decoded.email?.toLowerCase(), uid: decoded.uid };
+    return {
+      authorized: true,
+      email: decoded.email?.toLowerCase(),
+      email_verified: decoded.email_verified === true,
+      uid: decoded.uid,
+    };
   } catch (error) {
     return { authorized: false, error: 'Invalid token' };
   }

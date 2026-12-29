@@ -39,6 +39,12 @@ def main() -> None:
     args = parser.parse_args()
 
     db = init_firestore()
+    # Instructor-created courses, so their students get their assignment types.
+    try:
+        from shared.courses import load_instructor_courses
+        load_instructor_courses(db)
+    except Exception as error:
+        print(f"⚠️  Could not load instructor-created courses: {error}")
     dry_run = not args.apply
     print(f"{'DRY RUN — ' if dry_run else ''}Syncing student course codes from roster…")
     updated, already_ok, not_on_roster = sync_students_from_roster(db, dry_run=dry_run)
