@@ -723,12 +723,13 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6 21.4 20H2.6Z"/><path d="M12 10v4.6M12 17.4v.01"/></svg>
           <span>${warning} ${check}</span></p>`;
 
+      const NO_ASSIGNMENTS = '<p class="instructor-course-meta">No assignments found for this course.</p>';
+
       /**
        * Each section warns about the AI in its own words, so the same line isn't there twice.
        * An empty section warns too: a 0 the AI came up with needs checking as well.
        */
-      function reviewSections(assignments, renderRow, emptyMessage, checkBefore) {
-        if (!assignments.length) return `<p class="instructor-course-meta">${emptyMessage}</p>`;
+      function reviewSections(assignments, renderRow, checkBefore) {
         const dated = assignments.filter(assignment => assignment.due);
         const undated = assignments.filter(assignment => !assignment.due);
         const readByAi = assignments.some(isFromWebsite);
@@ -1485,19 +1486,18 @@
               </div>
             </div>${mergedVersionRows(assignment, renderReviewRow)}`;
           };
-          const assignments = pendingAssignments.length;
           // Boxed like the "New Assignments Found" review shown after later syncs.
-          content = `<section class="instructor-new-assignment-review" aria-label="Assignments to review">
-              ${reviewSections(pendingAssignments, renderReviewRow, 'No assignments were found to review.', 'publishing')}
+          content = pendingAssignments.length
+            ? `<section class="instructor-new-assignment-review" aria-label="Assignments to review">
+              ${reviewSections(pendingAssignments, renderReviewRow, 'publishing')}
               <div class="instructor-review-footer">
                 <div class="instructor-new-assignment-review-actions">
-                  ${assignments
-                    ? `<button class="instructor-discard-synced-button" type="button" data-discard-review="${escHtml(course.course_id)}">Discard All</button>`
-                    : '<span></span>'}
+                  <button class="instructor-discard-synced-button" type="button" data-discard-review="${escHtml(course.course_id)}">Discard All</button>
                   <button class="btn btn--primary" type="button" data-finalize-course="${escHtml(course.course_id)}">Publish Assignments</button>
                 </div>
               </div>
-            </section>`;
+            </section>`
+            : NO_ASSIGNMENTS;
         } else {
           const assignments = sortInstructorAssignments(course.assignments || []).map(assignment => {
             return `<div class="instructor-assignment-row">
@@ -1535,7 +1535,7 @@
             </div>${mergedVersionRows(assignment, renderSyncedRow)}`;
           };
           const newlyFound = newAssignmentsToReview.length
-            ? reviewSections(newAssignmentsToReview, renderSyncedRow, '', 'adding it')
+            ? reviewSections(newAssignmentsToReview, renderSyncedRow, 'adding it')
             : '';
           const reviewSection = newlyFound
             ? `<section class="instructor-new-assignment-review" aria-label="New assignments to review">
@@ -1550,7 +1550,7 @@
             : '';
           content = `${reviewSection}${foundResourcesSection(course)}${assignments
               ? `<div class="instructor-course-assignments instructor-assignment-list">${assignments}</div>`
-              : '<p class="instructor-course-meta">No assignments found for this course.</p>'}`;
+              : NO_ASSIGNMENTS}`;
         }
 
         const syncStatus = [];
@@ -1558,7 +1558,7 @@
           const lastSynced = course.synced_at
             ? `Last Synced ${escHtml(new Date(course.synced_at).toLocaleString())}`
             : 'Not Synced Yet';
-          syncStatus.push(`<p>Gradescope Course (${escHtml(course.gradescope_course_id)}) · ${lastSynced}${course.status === 'pending_review' ? ' · Awaiting Assignment Review' : ''}</p>`);
+          syncStatus.push(`<p>Gradescope Course (${escHtml(course.gradescope_course_id)}) · ${lastSynced}${course.pending_assignments?.length ? ' · Awaiting Assignment Review' : ''}</p>`);
         }
         if (course.course_website_url) {
           const lastSynced = course.course_website_synced_at
@@ -1783,7 +1783,7 @@
           const archiveAction = course.archived ? 'unarchive' : 'archive';
           const archiveLabel = course.archived ? 'Restore' : 'Archive';
           const statusLabels = [
-            course.status === 'pending_review' || course.new_assignments?.length ? 'Review' : '',
+            course.pending_assignments?.length || course.new_assignments?.length ? 'Review' : '',
           ].filter(Boolean);
           return `<div class="instructor-course-row">
             <button class="instructor-course-tab" type="button" role="tab" aria-controls="instructor-course-detail" aria-selected="${course.course_id === selectedInstructorCourseId}" data-select-course="${escHtml(course.course_id)}" aria-label="${escHtml(displayName)}${statusLabels.length ? `, ${statusLabels.join(', ')}` : ''}.">${escHtml(displayName)}${statusLabels.map(label => `<span class="instructor-course-tab-status">${label}</span>`).join('')}</button>
@@ -2264,7 +2264,7 @@
                 course.assignments = remainingAssignments;
                 course.assignment_count = remainingAssignments.length;
               }
-              renderInstructorCourseDetail(course);
+              renderInstructorCourses();
             }
 
             try {
@@ -2303,7 +2303,7 @@
                   course.assignments = previousAssignments;
                   course.assignment_count = previousAssignments.length;
                 }
-                renderInstructorCourseDetail(course);
+                renderInstructorCourses();
                 showMessage(error.message || 'Could not delete the assignment.', 'Assignment deletion failed');
               } else {
                 showMessage(error.message || 'Could not delete the assignment.', 'Assignment deletion failed');
@@ -2387,7 +2387,7 @@
                   );
                   course.assignment_count = course.assignments.length;
                 }
-                renderInstructorCourseDetail(course);
+                renderInstructorCourses();
               } else {
                 await loadInstructorCourses(auth, selectedInstructorCourseId);
               }

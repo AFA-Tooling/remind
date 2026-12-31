@@ -55,13 +55,15 @@ const fakeResponse = (status, body) => ({
   ok: status >= 200 && status < 300,
   status,
   json: async () => body,
+  text: async () => JSON.stringify(body),
 });
 
 /**
  * Load the dashboard. `getStatus` lets a test simulate the settings load failing.
  * `holdSaves` keeps save requests pending until `releaseSaves()` is called.
+ * `instructorCourses` signs in an instructor with these courses instead of a student.
  */
-async function loadDashboard({ data = studentData(), getStatus = 200, holdSaves = false } = {}) {
+async function loadDashboard({ data = studentData(), getStatus = 200, holdSaves = false, instructorCourses = null } = {}) {
   const saves = [];
   const pending = [];
   // The page's own log lines stay off stdout, where Node 20's test runner can mistake them for results.
@@ -87,9 +89,9 @@ async function loadDashboard({ data = studentData(), getStatus = 200, holdSaves 
         _auth: {},
         getToken: async () => 'token',
         // The page asks the account's role (student or instructor) before
-        // showing settings; these tests are all about the student view.
-        getAccountRole: async () => 'student',
-        canBeInstructor: false,
+        // showing settings; nearly all of these tests are about the student view.
+        getAccountRole: async () => (instructorCourses ? 'instructor' : 'student'),
+        canBeInstructor: Boolean(instructorCourses),
         onAuthStateChange(cb) {
           cb(null, null, true); // like the real auth.js: "loading" first
           setTimeout(() => cb(user, { user }, false), 0);
@@ -111,6 +113,9 @@ async function loadDashboard({ data = studentData(), getStatus = 200, holdSaves 
             await new Promise((resolve) => pending.push(resolve));
           }
           return fakeResponse(200, { success: true, waitlisted: false });
+        }
+        if (path === '/api/instructor/courses') {
+          return fakeResponse(200, { success: true, courses: instructorCourses || [] });
         }
         if (path === '/api/study/status') return fakeResponse(200, { status: 'autoremind' });
         return fakeResponse(200, { success: true, data: [] });
@@ -618,4 +623,18 @@ test('separate settings keep an instructor course\'s "other" reminders on', asyn
   untickSync(d); // shows CS 61A; CS 70's panel is never opened
   const sent = await saveAndGet(d);
   assert.deepEqual(sent.course_settings['CS70-FA26'].category_prefs, { homework: true, other: true });
+});
+
+test('an instructor\'s course says Review only while something is waiting for review', async (t) => {
+  const course = (id, extra) => ({ course_id: id, course_name: id, status: 'finalized', pending_assignments: [], new_assignments: [], ...extra });
+  const d = await loadDashboard({ instructorCourses: [
+    course('Published'),
+    course('Nothing Found', { status: 'pending_review' }),
+    course('Imported', { status: 'pending_review', pending_assignments: [{}] }),
+    course('Synced', { new_assignments: [{}] }),
+  ] });
+  t.after(d.close);
+  const links = () => [...d.doc.querySelectorAll('#instructor-course-links a')].map((a) => a.textContent);
+  await waitFor(() => links().length, 'the courses');
+  assert.deepEqual(links(), ['Published', 'Nothing Found', 'ImportedReview', 'SyncedReview']);
 });
