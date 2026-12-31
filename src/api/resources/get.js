@@ -32,7 +32,9 @@ export default async function handler(req, res, deps = {}) {
     // those rather than rendering a broken "Resource: Link" pointing nowhere.
     const resources = snapshot.docs
       .map(doc => ({ id: doc.id, ...doc.data() }))
-      .filter(r => r.link);
+      .filter(r => r.link)
+      // As the instructor's list has them. Courses kept in a spreadsheet have no positions.
+      .sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
 
     return res.status(200).json({ success: true, data: resources });
   } catch (error) {

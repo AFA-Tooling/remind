@@ -20,6 +20,7 @@ export async function verifyUserAuth(req) {
       email: decoded.email?.toLowerCase(),
       email_verified: decoded.email_verified === true,
       uid: decoded.uid,
+      name: decoded.name || '',
     };
   } catch (error) {
     return { authorized: false, error: 'Invalid token' };

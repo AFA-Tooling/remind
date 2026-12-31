@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  assignmentTypeFor,
+  customType,
   defaultCourseCode,
   defaultCategoryPrefs,
   publicCourseConfig,
@@ -21,6 +23,17 @@ import {
 
 const ALL_ON_61A = { lab: true, homework: true, quiz: true, project: true };
 const ALL_ON_61C = { lab: true, homework: true, project: true };
+
+test('a final report is not the final exam', () => {
+  const types = titles => Object.fromEntries(titles.map(title => [title, assignmentTypeFor(title)]));
+  assert.deepEqual(types(['Final Report', 'Final Group Presentation', 'Final Project Report', 'Project 1 Final Report']), {
+    'Final Report': 'other', 'Final Group Presentation': 'other', 'Final Project Report': 'project', 'Project 1 Final Report': 'project',
+  });
+  for (const exam of ['Final', 'Final Exam', 'Final (Alternate)', 'Final - Version A', 'Final Part 2', 'Final Retake', 'Final Exam Submission']) {
+    assert.equal(assignmentTypeFor(exam), 'exam', exam);
+  }
+  assert.equal(assignmentTypeFor('Final Report', 'project'), 'project'); // the type the website gives comes first
+});
 
 test('default course is CS61A', () => {
   assert.equal(defaultCourseCode(), 'CS61A');
@@ -256,4 +269,20 @@ test('sanitizeCourseSettings keeps only the student\'s courses and bCourses', ()
   assert.deepEqual(out.CS61C.category_prefs, { lab: false, homework: false, project: false });
   assert.deepEqual(out.BCOURSES, { days_before_deadline: 0, extra_reminder_days: { other: [1] }, main_reminder_off: [] });
   assert.equal(sanitizeCourseSettings(['CS61A'], 'nope', 3), null);
+});
+
+test('surveys and vitamins have types, and an instructor can type in their own', () => {
+  assert.equal(assignmentTypeFor('Vitamin 3'), 'vitamin');
+  assert.equal(assignmentTypeFor('Mid-Semester Survey'), 'survey');
+  assert.equal(assignmentTypeFor('Homework 5 Survey'), 'survey');
+  assert.equal(assignmentTypeFor('Midterm Survey'), 'survey');
+  assert.equal(assignmentTypeFor('Survey Project'), 'project');
+
+  assert.equal(assignmentTypeFor('Homework 1', 'custom:  Reading   Response '), 'custom:Reading Response');
+  assert.equal(assignmentTypeFor('RR 1', 'custom:quizzes'), 'quiz'); // one of the shared types after all
+  assert.equal(assignmentTypeFor('RR 1', 'custom:Other'), 'other');
+  assert.equal(assignmentTypeFor('Homework 1', 'custom: !! '), 'homework');
+  assert.equal(customType('custom:Reading Response').id, 'custom-reading-response');
+  assert.equal(customType(`custom:${'x'.repeat(80)}`).name.length, 30);
+  assert.equal(customType('homework'), null);
 });

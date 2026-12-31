@@ -48,6 +48,7 @@
   <!-- Styles are now external -->
   <link rel="stylesheet" href="style.css">
   <script src="course-progress.js"></script>
+  <script src="due-dates.js"></script>
 
   <style id="auth-guard">
     body>*:not(#auth-loading) {
@@ -118,7 +119,7 @@
     }
     .course-import-field textarea.channel-field { min-height: 96px; resize: vertical; }
     .course-import-field .channel-field::placeholder { color: #a4acb8; opacity: 1; }
-    #course-name-input.course-name-missing { border-color: #c0392b; }
+    .course-import-field .channel-field.course-field-missing { border-color: #c0392b; }
     .course-import-help { margin: 5px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
     .course-import-confirm {
       display: flex; align-items: flex-start; gap: 10px; margin-top: 10px; padding: 10px 12px;
@@ -231,7 +232,7 @@
             <div class="instructor-preferred-name-row">
               <div>
                 <label for="preferred-name" class="label">What should we call you?</label>
-                <input id="preferred-name" type="text" name="preferred_first_name" placeholder="E.g. Alex"
+                <input id="preferred-name" type="text" name="preferred_first_name" placeholder="e.g. Alex"
                   class="channel-field" style="display: block; margin-top: 0;" maxlength="50" />
                 <p id="instructor-profile-load-status" role="status" hidden></p>
                 <div class="instructor-settings-actions">
@@ -535,31 +536,59 @@
         Add the details for your course and connect its assignment platforms.
       </p>
       <div class="course-import-field">
-        <label for="course-name-input" class="label">Course Name</label>
+        <label for="course-name-input" class="label">Course Name <span class="required-star" aria-hidden="true">*</span></label>
         <input id="course-name-input" type="text" class="channel-field" placeholder="e.g. CS 61A" maxlength="120" required>
       </div>
       <div class="course-import-field">
-        <label for="course-term-input" class="label">Term <span style="font-weight:400;color:var(--muted);">(Optional)</span></label>
-        <input id="course-term-input" type="text" class="channel-field" placeholder="e.g. Fall 2026" maxlength="80" autocomplete="off">
+        <label for="course-term-input" class="label">Term <span class="required-star" aria-hidden="true">*</span></label>
+        <input id="course-term-input" type="text" class="channel-field" placeholder="e.g. Fall 2026" maxlength="80" autocomplete="off" required>
       </div>
       <div class="course-import-field">
-        <label for="course-code-input" class="label">Course Code</label>
-        <input id="course-code-input" type="text" class="channel-field" placeholder="e.g. CS61A-FA26" maxlength="20" autocomplete="off" spellcheck="false">
+        <label for="course-code-input" class="label">Course Code <span class="required-star" aria-hidden="true">*</span></label>
+        <input id="course-code-input" type="text" class="channel-field" placeholder="e.g. CS61A-FA26" maxlength="20" autocomplete="off" spellcheck="false" required>
         <p id="course-code-help" class="course-import-help" aria-live="polite">Filled in from the course name and term. You can change it; every course needs its own.</p>
+      </div>
+      <div class="course-import-field">
+        <label for="course-time-zone" class="label">Time Zone <span class="required-star" aria-hidden="true">*</span></label>
+        <select id="course-time-zone" class="channel-field" required></select>
+        <p class="course-import-help">Due dates are automatically shown in this time zone. You can change it for a single assignment when you edit it.</p>
       </div>
       <h3 class="course-import-section-title">Import Assignments</h3>
       <div class="course-import-field">
-        <label for="course-website-url" class="label">Course Website URL <span style="font-weight:400;color:var(--muted);">(Optional)</span></label>
+        <label for="course-website-url" class="label">Course Website URL</label>
         <input id="course-website-url" type="url" class="channel-field" placeholder="https://example.edu/course" autocomplete="url">
         <p class="course-import-help">Add a link to your course website.</p>
       </div>
       <div class="course-import-field">
-        <label for="gradescope-course-id" class="label">Gradescope Course ID <span style="font-weight:400;color:var(--muted);">(Optional)</span></label>
+        <label for="gradescope-course-id" class="label">Gradescope Course ID</label>
         <input id="gradescope-course-id" type="text" class="channel-field" inputmode="numeric" placeholder="e.g. 1234567" autocomplete="off">
         <p class="course-import-help">Enter the numeric Course ID.</p>
         <label id="gradescope-ta-confirm-field" class="course-import-confirm" for="gradescope-ta-confirm" hidden>
           <input id="gradescope-ta-confirm" type="checkbox">
           <span><strong>Required for Gradescope:</strong> I've added <strong>autoremindberkeley@gmail.com</strong> as a TA in this Gradescope course.</span>
+        </label>
+      </div>
+      <div class="course-import-field">
+        <h3 class="course-import-section-title">Student Reminders</h3>
+        <div class="course-import-confirm course-reminder-card">
+          <label class="course-reminder-choice" for="course-release-reminder">
+            <input id="course-release-reminder" type="checkbox">
+            <span><strong>New Assignment Reminders:</strong> Notify students on each assignment’s release date.</span>
+          </label>
+          <div id="course-release-source-field" class="course-reminder-detail" hidden>
+            <label for="course-release-source" class="label">Release Dates From <span class="required-star" aria-hidden="true">*</span></label>
+            <select id="course-release-source" class="channel-field" required>
+              <option value="" hidden>None Added Yet</option>
+              <option value="website">Course Website</option>
+              <option value="gradescope">Gradescope</option>
+            </select>
+            <p id="course-release-source-help" class="course-import-help" aria-live="polite"></p>
+            <button id="course-release-missing" type="button" class="hint course-import-help" hidden></button>
+          </div>
+        </div>
+        <label class="course-import-confirm" for="course-project-early-reminder">
+          <input id="course-project-early-reminder" type="checkbox">
+          <span><strong>Early Project Reminders:</strong> Let students choose to get project reminders a day earlier than usual.</span>
         </label>
       </div>
       <div id="course-import-progress" class="course-progress" aria-live="polite" hidden></div>
@@ -658,9 +687,11 @@
       });
       extraGrid.querySelectorAll('tbody tr').forEach((tr) => {
         const type = tr.dataset.extraType;
-        // "Send reminders for" checkbox; "other" has none and is never off.
+        // "Send reminders for" checkbox. The "Other / bCourses" row is never off:
+        // it also covers bCourses, whatever a course's own "other" type is set to.
         const typeBox = document.getElementById(`cat-${type}`);
-        const off = !!typeBox && !typeBox.checked;
+        const coversBcourses = type === OTHER_EXTRA_KEY && scopes.active === SHARED_SCOPE;
+        const off = !!typeBox && !typeBox.checked && !coversBcourses;
         tr.classList.toggle('is-off', off);
         tr.querySelectorAll('input[data-day]').forEach((input) => {
           const d = Number(input.dataset.day);
@@ -746,6 +777,16 @@
       return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
     }
 
+    // Grid rows for these types plus "Other / bCourses". An instructor course can
+    // have its own "other" type, which is saved under the same key: one row for both.
+    function rowsWithOther(categories) {
+      return [
+        ...categories.filter((cat) => cat.id !== OTHER_EXTRA_KEY)
+          .map((cat) => ({ id: cat.id, label: cat.label || cat.id })),
+        { id: OTHER_EXTRA_KEY, label: 'Other / bCourses' },
+      ];
+    }
+
     // What one panel shows: its types, course options, and grid rows.
     function panelFor(scope) {
       if (scope === BCOURSES_SCOPE) {
@@ -775,10 +816,7 @@
           codeLabel: course ? course.course_code : '—',
           categories,
           features: course ? course.features || {} : {},
-          rows: [
-            ...categories.map((cat) => ({ id: cat.id, label: cat.label || cat.id })),
-            { id: OTHER_EXTRA_KEY, label: 'Other / bCourses' },
-          ],
+          rows: rowsWithOther(categories),
         };
       }
       // Shared settings for several courses: every course's types, once each.
@@ -808,22 +846,20 @@
         codeLabel: scopes.courses.map((c) => c.course_code).join(', '),
         categories,
         features,
-        rows: [
-          ...categories.map((cat) => ({ id: cat.id, label: cat.label || cat.id })),
-          { id: OTHER_EXTRA_KEY, label: 'Other / bCourses' },
-        ],
+        rows: rowsWithOther(categories),
       };
     }
 
     // A course's (or bCourses') own settings, started from the shared ones.
     function settingsFromShared(scope) {
       const shared = scopes.settings[SHARED_SCOPE];
-      const rows = panelFor(scope).rows.map((r) => r.id);
+      const panel = panelFor(scope);
+      const rows = panel.rows.map((r) => r.id);
       const extras = {};
       for (const id of rows) extras[id] = (shared.extra_reminder_days[id] || []).slice();
       const prefs = {};
-      for (const id of rows) {
-        if (id !== OTHER_EXTRA_KEY) prefs[id] = shared.category_prefs[id] !== false;
+      for (const cat of panel.categories || []) {
+        prefs[cat.id] = shared.category_prefs[cat.id] !== false;
       }
       return {
         days: shared.days,
@@ -1384,7 +1420,8 @@
             const assignments = calendarAssignments.map(assignment => ({
               assignment_name: assignment.assignment_name || 'Untitled',
               course_code: assignment.course_code || '',
-              due: assignment.due || null,
+              // A task has only a day: the one in the course's time zone.
+              due: (assignment.time_zone && DueDates.parts(assignment.due, { zone: assignment.time_zone })?.day) || assignment.due || null,
               source: assignment.source,
               html_url: assignment.html_url || '',
             }));
@@ -1591,6 +1628,7 @@
             if (check !== codeCheck) return;
             if (!typed) {
               codeInput.value = data.suggested || '';
+              if (codeInput.value) clearMissing(codeInput);
               codeTaken = false;
               setCodeHelp(CODE_HELP);
             } else if (data.available) {
@@ -1613,6 +1651,9 @@
         };
         const gradescopeInput = document.getElementById('gradescope-course-id');
         const websiteInput = document.getElementById('course-website-url');
+        const releaseSwitch = document.getElementById('course-release-reminder');
+        const openReleaseSource = DueDates.releaseSourceMenu();
+        const earlyProjectSwitch = document.getElementById('course-project-early-reminder');
         const taConfirm = document.getElementById('gradescope-ta-confirm');
         const taConfirmField = document.getElementById('gradescope-ta-confirm-field');
         const status = document.getElementById('course-import-status');
@@ -1625,6 +1666,10 @@
           status.textContent = text;
           status.style.color = isError ? '#c0392b' : 'var(--muted)';
         };
+        const clearMissing = input => {
+          input.classList.remove('course-field-missing');
+          input.removeAttribute('aria-invalid');
+        };
         const open = () => {
           [nameInput, termInput, codeInput, gradescopeInput, websiteInput].forEach(input => { input.value = ''; });
           clearTimeout(codeTimer);
@@ -1632,11 +1677,14 @@
           codeEdited = false;
           codeTaken = false;
           setCodeHelp(CODE_HELP);
+          DueDates.fillZoneMenu(document.getElementById('course-time-zone'));
+          releaseSwitch.checked = false;
+          openReleaseSource();
+          earlyProjectSwitch.checked = false;
           taConfirm.checked = false;
           taConfirmField.hidden = true;
           taConfirmField.classList.remove('course-import-confirm-missing');
-          nameInput.classList.remove('course-name-missing');
-          nameInput.removeAttribute('aria-invalid');
+          [nameInput, termInput, codeInput].forEach(clearMissing);
           setStatus('');
           syncProgress.stop();
           modal.classList.add('active');
@@ -1663,14 +1711,15 @@
           });
         });
         nameInput.addEventListener('input', () => {
-          nameInput.classList.remove('course-name-missing');
-          nameInput.removeAttribute('aria-invalid');
+          clearMissing(nameInput);
           if (!codeEdited) scheduleCodeRefresh();
         });
         termInput.addEventListener('input', () => {
+          clearMissing(termInput);
           if (!codeEdited) scheduleCodeRefresh();
         });
         codeInput.addEventListener('input', () => {
+          clearMissing(codeInput);
           codeEdited = Boolean(codeInput.value.trim());
           scheduleCodeRefresh();
         });
@@ -1685,11 +1734,15 @@
           const courseName = nameInput.value.trim();
           const gradescopeCourseId = gradescopeInput.value.trim();
           const courseWebsiteUrl = websiteInput.value.trim();
-          if (!courseName) {
-            nameInput.setAttribute('aria-invalid', 'true');
-            nameInput.classList.add('course-name-missing');
-            setStatus('Enter a course name.', true);
-            nameInput.focus();
+          const missing = [
+            [nameInput, 'Enter a course name.'], [termInput, 'Enter a term.'], [codeInput, 'Enter a course code.'],
+          ].find(([input]) => !input.value.trim());
+          if (missing) {
+            const [input, message] = missing;
+            input.setAttribute('aria-invalid', 'true');
+            input.classList.add('course-field-missing');
+            setStatus(message, true);
+            input.focus();
             return;
           }
           if (codeTaken) {
@@ -1719,8 +1772,12 @@
               headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
               body: JSON.stringify({
                 course_name: courseName,
+                timezone: document.getElementById('course-time-zone').value,
                 term: termInput.value.trim(),
-                ...(codeInput.value.trim() ? { course_code: codeInput.value.trim() } : {}),
+                release_reminder: releaseSwitch.checked,
+                release_source: releaseSwitch.checked ? document.getElementById('course-release-source').value || undefined : undefined,
+                project_early_reminder: earlyProjectSwitch.checked,
+                course_code: codeInput.value.trim(),
                 gradescope_url: gradescopeCourseId,
                 course_website_url: courseWebsiteUrl,
               }),
@@ -1747,6 +1804,9 @@
         });
         const data = await readApiResponse(response);
         const courses = data.courses || [];
+        // TAs not on the instructor list work on others' courses only.
+        const canCreate = data.can_create_courses !== false;
+        document.getElementById('dashboard-create-course-btn').style.display = canCreate ? '' : 'none';
         const link = course => {
           const href = `/my-courses?course_id=${encodeURIComponent(course.course_id)}`;
           const name = course.term ? `${course.course_name} (${course.term})` : course.course_name;
@@ -1756,7 +1816,7 @@
         const current = courses.filter(course => !course.archived);
         const archived = courses.filter(course => course.archived);
         const empty = document.getElementById('instructor-courses-empty');
-        empty.textContent = 'No current courses found. Create a course to get started.';
+        empty.textContent = `No current courses found.${canCreate ? ' Create a course to get started.' : ''}`;
         empty.style.display = current.length ? 'none' : 'block';
         document.getElementById('instructor-course-links').innerHTML = current.map(link).join('');
         document.getElementById('instructor-archived-course-links').innerHTML = archived.map(link).join('');
@@ -1921,11 +1981,11 @@
                 d.course_code || '',
                 d.due || '',
                 d.source || '',
-              ].join('|')) && (!d.due || new Date(d.due) >= now))
+              ].join('|')) && (!d.due || DueDates.moment(d.due) >= now))
               .sort((a, b) => {
                 if (!a.due) return 1;
                 if (!b.due) return -1;
-                return new Date(a.due) - new Date(b.due);
+                return DueDates.moment(a.due) - DueDates.moment(b.due);
               });
             calendarAssignments = upcoming;
             calendarAssignmentsLoaded = true;
@@ -1942,8 +2002,7 @@
 
             const top5 = upcoming.slice(0, 5);
             document.getElementById('preview-list').innerHTML = top5.map(d => {
-              const due = d.due ? new Date(d.due) : null;
-              const dateStr = due ? due.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'TBD';
+              const dateStr = d.due ? DueDates.format(d.due, { zone: d.time_zone }) : 'TBD';
               const isCanvas = !!d.html_url;
               return `<div class="preview-row">
                 <div>

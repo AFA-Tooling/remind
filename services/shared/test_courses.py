@@ -133,22 +133,6 @@ def test_prefs_missing_fields_follow_pipeline_defaults():
     }
 
 
-if __name__ == "__main__":
-    import sys
-
-    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
-    failures = 0
-    for test in tests:
-        try:
-            test()
-            print(f"PASS {test.__name__}")
-        except AssertionError as exc:
-            failures += 1
-            print(f"FAIL {test.__name__}: {exc or 'assertion failed'}")
-    print(f"\n{len(tests) - failures}/{len(tests)} passed")
-    sys.exit(1 if failures else 0)
-
-
 def test_instructor_created_courses_type_items_like_any_course():
     from shared.courses import (
         _instructor_courses,
@@ -242,3 +226,19 @@ def test_student_course_prefs_uses_per_course_settings():
         "release_reminder": False,
     }
     assert student_course_prefs(student, "CS61A")["category_prefs"]["lab"] is False
+
+
+if __name__ == "__main__":
+    import sys
+
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
+    failures = 0
+    for test in tests:
+        try:
+            test()
+            print(f"PASS {test.__name__}")
+        except AssertionError as exc:
+            failures += 1
+            print(f"FAIL {test.__name__}: {exc or 'assertion failed'}")
+    print(f"\n{len(tests) - failures}/{len(tests)} passed")
+    sys.exit(1 if failures else 0)

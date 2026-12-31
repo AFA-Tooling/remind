@@ -299,6 +299,14 @@ def reminders_off_for_category(course_code: Optional[str], category: Optional[st
     return str(category).strip().lower() in off
 
 
+def release_reminders_enabled(course_code: Optional[str]) -> bool:
+    """Whether a course sends release-day reminders. Unknown courses keep the default (on)."""
+    course = get_course(course_code)
+    if not course:
+        return True
+    return bool(((course.get("features") or {}).get("release_reminder") or {}).get("enabled"))
+
+
 def should_apply_project_early(
     course_code: Optional[str],
     category_name_value: Optional[str],

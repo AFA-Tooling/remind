@@ -80,7 +80,11 @@ def parse_assignments(html: str) -> list[dict]:
         if not id_match or not row.get("title"):
             continue
         due = find_due_value(row)
-        assignments.append({"id": id_match.group(1), "title": row["title"], "due": due})
+        window = row.get("submission_window")
+        release = window.get("release_date") if isinstance(window, dict) else None
+        assignments.append({
+            "id": id_match.group(1), "title": row["title"], "due": due, "release": release or None,
+        })
 
     return assignments
 

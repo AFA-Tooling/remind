@@ -8,6 +8,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
   <link rel="stylesheet" href="style.css">
+  <script src="people-list.js"></script>
   <style>
     .admin-tabs { display: flex; gap: 8px; margin-bottom: 24px; flex-wrap: wrap; }
     .admin-tab { padding: 10px 20px; border: 1px solid var(--line); border-radius: 8px; background: #fff; cursor: pointer; font-weight: 500; }
@@ -88,6 +89,8 @@
 
       <div class="admin-tabs">
         <button class="admin-tab active" data-tab="overview">Overview</button>
+        <button class="admin-tab" data-tab="instructors">Instructors</button>
+        <button class="admin-tab" data-tab="tas">TAs</button>
         <button class="admin-tab" data-tab="students">Students</button>
         <button class="admin-tab" data-tab="deadlines">Deadlines</button>
         <button class="admin-tab" data-tab="resources">Resources</button>
@@ -97,6 +100,40 @@
 
       <div id="section-overview" class="admin-section active">
         <div class="admin-stats" id="overview-stats"></div>
+      </div>
+
+      <div id="section-instructors" class="admin-section">
+        <h2>Instructors</h2>
+        <div style="color:#555; max-width:720px; margin-bottom:32px; line-height:1.5; text-wrap:pretty;">
+          <p>People on this list are instructors. Changes take effect right away.</p>
+          <ul style="margin:8px 0; padding-left:20px;">
+            <li><strong>They can</strong> create courses, and fully run the ones they create or are added to as an Instructor: publish assignments, see students, add other Instructors and TAs, and delete the course.</li>
+            <li><strong>They can’t</strong> see other people’s courses unless they are added to them, or open this admin page.</li>
+          </ul>
+          <p>TAs don’t need to be on this list. They can only work on courses they are added to.</p>
+        </div>
+        <div id="instructor-requests" hidden>
+          <h3>Requests</h3>
+          <div id="instructor-requests-content"></div>
+        </div>
+        <h3>Add Instructors</h3>
+        <div id="instructor-adder" style="max-width:720px;"></div>
+        <div class="students-toolbar" style="margin-top:28px;">
+          <input type="search" id="instructors-search" placeholder="Search" aria-label="Search Instructors" style="padding:8px 12px; border:1px solid var(--line); border-radius:8px;">
+          <span class="toolbar-count" id="instructors-count"></span>
+        </div>
+        <p class="people-adder-status is-error" id="instructors-error" role="alert"></p>
+        <div id="instructors-content" class="loading">Loading instructors...</div>
+      </div>
+
+      <div id="section-tas" class="admin-section">
+        <h2>TAs</h2>
+        <p style="color:#555; max-width:720px; line-height:1.5; text-wrap:pretty;">Each course’s instructors add and remove its TAs, in the course’s People window. TAs can only work on the courses listed here.</p>
+        <div class="students-toolbar" style="margin-top:28px;">
+          <input type="search" id="tas-search" placeholder="Search" aria-label="Search TAs" style="padding:8px 12px; border:1px solid var(--line); border-radius:8px;">
+          <span class="toolbar-count" id="tas-count"></span>
+        </div>
+        <div id="tas-content" class="loading">Loading TAs...</div>
       </div>
 
       <div id="section-students" class="admin-section">
@@ -272,6 +309,7 @@
 
     async function fetchWithAuth(url, options = {}) {
       if (!authToken) throw new Error('Not authenticated');
+      if (currentUser) authToken = await currentUser.getIdToken(); // tokens last an hour; the page can stay open longer
       const res = await fetch(url, {
         ...options,
         headers: { ...options.headers, 'Authorization': `Bearer ${authToken}`, 'Content-Type': 'application/json' }
@@ -631,6 +669,103 @@
       document.getElementById('overview-stats').innerHTML = `<div class="stat-card"><div class="stat-value">${studentCount}</div><div class="stat-label">Students</div></div><div class="stat-card"><div class="stat-value">${deadlineCount}</div><div class="stat-label">Deadlines</div></div><div class="stat-card"><div class="stat-value">${resourceCount}</div><div class="stat-label">Resources</div></div><div class="stat-card"><div class="stat-value">${successRate}%</div><div class="stat-label">Delivery Rate</div></div>`;
     }
 
+    // ---- Instructors ----
+    let instructorList = { instructors: [], requests: [], tas: [] };
+
+    async function instructorsRequest(method = 'GET', action = '', body = null) {
+      const data = await fetchWithAuth(`/api/admin/instructors${action ? `?action=${action}` : ''}`, {
+        method, ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      if (data.error) throw new Error(data.error);
+      instructorList = data;
+      renderInstructors();
+      renderTas();
+      return data;
+    }
+
+    function renderInstructors() {
+      const { instructors, requests } = instructorList;
+      const day = value => (value ? new Date(value).toLocaleDateString() : '-');
+      document.querySelector('[data-tab="instructors"]').textContent = `Instructors${requests.length ? ` (${requests.length} New)` : ''}`;
+      document.getElementById('instructor-requests').hidden = !requests.length;
+      document.getElementById('instructor-requests-content').innerHTML = `<div class="table-wrap"><table class="admin-table">
+        <thead><tr><th>Email</th><th>Name</th><th>Course</th><th>Requested On</th><th></th></tr></thead>
+        <tbody>${requests.map(r => `<tr>
+          <td>${escHtml(r.email)}</td><td>${escHtml(r.name || '-')}</td><td>${escHtml(r.note || '-')}</td><td>${day(r.requested_at)}</td>
+          <td style="white-space:nowrap;"><button class="btn btn--primary btn-small" data-approve-instructor="${escHtml(r.email)}">Approve</button>
+            <button class="btn btn--outline btn-small" data-decline-instructor="${escHtml(r.email)}">Decline</button></td>
+        </tr>`).join('')}</tbody></table></div>`;
+
+      const query = document.getElementById('instructors-search').value.trim().toLowerCase();
+      const shown = instructors.filter(p => `${p.name} ${p.email}`.toLowerCase().includes(query));
+      document.getElementById('instructors-count').textContent = query
+        ? `${shown.length} of ${instructors.length}` : `${instructors.length} Instructor${instructors.length === 1 ? '' : 's'}`;
+      const rows = shown.map(p => `<tr>
+        <td>${escHtml(p.email)}</td><td>${escHtml(p.name || '-')}</td><td>${p.has_account ? 'Yes' : 'Not Yet'}</td>
+        <td>${day(p.added_at)}</td><td>${p.in_server_settings ? 'Server Settings' : escHtml(p.added_by || '-')}</td>
+        <td>${p.in_server_settings
+          ? '<span class="hint" tabindex="0" data-hint="This email is in INSTRUCTOR_EMAILS in the server’s settings. Remove it there.">Can’t Remove Here</span>'
+          : `<button class="btn btn-small btn-danger" data-remove-instructor="${escHtml(p.email)}">Remove</button>`}</td>
+      </tr>`).join('');
+      const list = document.getElementById('instructors-content');
+      list.className = '';
+      list.innerHTML = `<div class="table-wrap"><table class="admin-table">
+        <thead><tr><th>Email</th><th>Name</th><th>Signed In</th><th>Added On</th><th>Added By</th><th></th></tr></thead>
+        <tbody>${rows || `<tr><td colspan="6" style="color:var(--muted)">${query ? 'No Matches' : 'No instructors yet.'}</td></tr>`}</tbody></table></div>`;
+    }
+
+    function renderTas() {
+      const tas = instructorList.tas || [];
+      const query = document.getElementById('tas-search').value.trim().toLowerCase();
+      const courseLabel = c => `${c.name}${c.term ? ` (${c.term})` : ''}`;
+      const shown = tas.filter(ta =>
+        [ta.name, ta.email, ...ta.courses.map(courseLabel)].join(' ').toLowerCase().includes(query));
+      document.getElementById('tas-count').textContent = query
+        ? `${shown.length} of ${tas.length}` : `${tas.length} TA${tas.length === 1 ? '' : 's'}`;
+      const lines = values => values.map(value => `<div>${escHtml(value || '-')}</div>`).join('');
+      const rows = shown.map(ta => `<tr>
+        <td>${escHtml(ta.email)}</td><td>${escHtml(ta.name || '-')}</td><td>${ta.has_account ? 'Yes' : 'Not Yet'}</td>
+        <td>${lines(ta.courses.map(courseLabel))}</td><td>${lines(ta.courses.map(c => c.added_by))}</td>
+      </tr>`).join('');
+      const list = document.getElementById('tas-content');
+      list.className = '';
+      list.innerHTML = `<div class="table-wrap"><table class="admin-table">
+        <thead><tr><th>Email</th><th>Name</th><th>Signed In</th><th>Courses</th><th>Added By</th></tr></thead>
+        <tbody>${rows || `<tr><td colspan="5" style="color:var(--muted)">${query ? 'No Matches' : 'No TAs yet.'}</td></tr>`}</tbody></table></div>`;
+    }
+
+    async function loadInstructors() {
+      try {
+        await instructorsRequest();
+      } catch (e) {
+        console.error('Load instructors error:', e);
+        for (const id of ['instructors-content', 'tas-content']) {
+          document.getElementById(id).innerHTML = '<p>Something went wrong. Please try again.</p>';
+        }
+      }
+    }
+
+    async function changeInstructor(event) {
+      const button = event.target.closest('[data-approve-instructor], [data-decline-instructor], [data-remove-instructor]');
+      if (!button) return;
+      const { approveInstructor: approve, declineInstructor: decline, removeInstructor: remove } = button.dataset;
+      if (remove && !confirm(`Remove ${remove} from the instructor list? They lose access to every course they created or were added to as an Instructor. Students in those courses keep getting reminders.`)) return;
+      const error = document.getElementById('instructors-error');
+      error.textContent = '';
+      button.disabled = true;
+      try {
+        if (approve) {
+          const request = instructorList.requests.find(r => r.email === approve);
+          const data = await instructorsRequest('POST', 'add', { people: [{ email: approve, name: request?.name || '' }] });
+          if (data.not_emailed) error.textContent = `Approved. ${PeopleList.emailMessage(data)}`;
+        } else if (decline) await instructorsRequest('POST', 'decline', { email: decline });
+        else await instructorsRequest('DELETE', '', { email: remove });
+      } catch (e) {
+        error.textContent = e.message;
+        button.disabled = false;
+      }
+    }
+
     // ---- Research Study ----
     function parseCsvEmails(text) {
       const emails = [];
@@ -816,6 +951,7 @@
           await fetchWithAuth('/api/admin/students');
           document.getElementById('admin-content').style.display = 'block';
           loadOverview();
+          loadInstructors();
         } catch (e) {
           document.getElementById('unauthorized').style.display = 'block';
         }
@@ -831,6 +967,7 @@
           tab.classList.add('active');
           document.getElementById('section-' + tab.dataset.tab).classList.add('active');
           if (tab.dataset.tab === 'study') loadStudy();
+          if (['instructors', 'tas'].includes(tab.dataset.tab)) loadInstructors();
         };
       });
 
@@ -850,6 +987,16 @@
       document.getElementById('add-deadline-btn').onclick = () => openDeadlineForm();
       document.getElementById('cancel-deadline-btn').onclick = hideDeadlineForm;
       document.getElementById('save-deadline-btn').onclick = saveDeadline;
+
+      // Instructor list handlers
+      PeopleList.adder(document.getElementById('instructor-adder'), {
+        noun: ['Instructor', 'Instructors'],
+        emails: true,
+        add: async people => PeopleList.addedMessage(await instructorsRequest('POST', 'add', { people })),
+      });
+      document.getElementById('instructors-search').addEventListener('input', renderInstructors);
+      document.getElementById('tas-search').addEventListener('input', renderTas);
+      document.getElementById('section-instructors').addEventListener('click', changeInstructor);
 
       // Research study handlers
       document.getElementById('study-upload-btn').onclick = uploadConsentCsv;

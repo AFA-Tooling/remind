@@ -1,6 +1,6 @@
 import { getDb } from '../firestore.js';
 import { verifyUserAuth } from '../auth/verifyUser.js';
-import { instructorAccessError } from '../account/instructorAccess.js';
+import { instructorAccess } from '../account/instructorAccess.js';
 
 export default async function handler(req, res, deps = {}) {
   if (!['GET', 'PUT'].includes(req.method)) {
@@ -15,15 +15,20 @@ export default async function handler(req, res, deps = {}) {
 
   const db = dbFactory();
   const profileRef = db.collection('user_profiles').doc(auth.uid);
+  // Someone who is also a student has one name for both, kept on their student
+  // record too because reminders read it there.
+  const studentRef = auth.email ? db.collection('students').doc(auth.email) : null;
   try {
-    const accessError = await instructorAccessError(db, auth);
+    const { error: accessError } = await instructorAccess(db, auth);
     if (accessError) return res.status(403).json({ error: accessError });
     const snapshot = await profileRef.get();
+    const student = studentRef ? await studentRef.get() : null;
 
     if (req.method === 'GET') {
       return res.status(200).json({
         success: true,
-        preferred_first_name: snapshot.data()?.preferred_first_name || '',
+        preferred_first_name: (student?.exists && student.data().preferred_first_name) ||
+          snapshot.data()?.preferred_first_name || '',
       });
     }
 
@@ -41,6 +46,9 @@ export default async function handler(req, res, deps = {}) {
       preferred_first_name: preferredName || null,
       updated_at: new Date().toISOString(),
     }, { merge: true });
+    if (student?.exists) {
+      await studentRef.set({ preferred_first_name: preferredName || null }, { merge: true });
+    }
     const savedSnapshot = await profileRef.get();
     const savedName = savedSnapshot.data()?.preferred_first_name || '';
     if (savedName !== preferredName) {

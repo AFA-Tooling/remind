@@ -95,11 +95,24 @@ test('a course\'s "Other" type gets its own key, so it never shares bCourses set
   const { courseConfigFor } = await import('./studentRecords.js');
   const config = courseConfigFor({ course_name: 'CS 70' }, 'CS70-SP27', [
     { assignment_id: '1', assignment_name: 'Homework 1', due: '2027-02-01', category: 'homework' },
-    { assignment_id: '2', assignment_name: 'Reading Survey', due: '2027-02-02', category: 'other' },
+    { assignment_id: '2', assignment_name: 'Reading Response', due: '2027-02-02', category: 'other' },
   ]);
   assert.deepEqual(config.categories.map(c => [c.id, c.name, c.label]), [
     ['homework', 'Homework', 'Homework'],
     ['misc', 'Misc', 'Other'],
   ]);
-  assert.deepEqual(config.matchers.find(m => m.category === 'misc').patterns, ['reading survey']);
+  assert.deepEqual(config.matchers.find(m => m.category === 'misc').patterns, ['reading response']);
+});
+
+test('a type the instructor typed in is a category of its own, before "Other"', async () => {
+  const { courseConfigFor } = await import('./studentRecords.js');
+  const item = (id, name, category) => ({ assignment_id: id, assignment_name: name, due: '2027-02-01', category });
+  const config = courseConfigFor({ course_name: 'CS 70' }, 'CS70-SP27', [
+    item('1', 'Extra', 'other'), item('2', 'RR 1', 'custom:Reading Response'),
+    item('3', 'RR 2', 'custom:reading  response'), item('4', 'Vitamin 1', 'vitamin'),
+  ]);
+  assert.deepEqual(config.categories.map(c => [c.id, c.label]), [
+    ['vitamin', 'Vitamins'], ['custom-reading-response', 'Reading Response'], ['misc', 'Other'],
+  ]);
+  assert.deepEqual(config.matchers.find(m => m.category === 'custom-reading-response').patterns, ['rr 1', 'rr 2']);
 });

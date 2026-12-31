@@ -76,10 +76,11 @@
       const element = document.createElement('div');
       element.className = 'course-progress-row';
       element.innerHTML = '<span class="course-progress-icon" aria-hidden="true"></span>' +
-        '<span class="course-progress-text"><strong></strong> <span></span></span>';
+        '<span class="course-progress-text"><strong></strong> <span></span><span aria-hidden="true"></span></span>';
       element.querySelector('strong').textContent = SOURCE_LABELS[source] || source;
       container.appendChild(element);
-      const entry = { element, message: element.querySelector('.course-progress-text > span'), timer: null };
+      const entry = { element, message: element.querySelector('.course-progress-text > span'),
+        countdown: element.querySelector('.course-progress-text > [aria-hidden]'), timer: null };
       rows.set(source, entry);
       return entry;
     }
@@ -103,12 +104,18 @@
       container.innerHTML = '';
     }
 
-    function setMessage(source, message) {
+    // "<step>. Continuing in 45 seconds": a wait keeps its step, with the countdown after
+    // it. Only the countdown changes then, and screen readers don't read every tick.
+    const COUNTDOWN = /^(.*)\. (Continuing in \d+ seconds?)$/;
+
+    function setMessage(source, fullMessage) {
       const entry = row(source);
+      const [, message, countdown] = COUNTDOWN.exec(fullMessage) || [null, fullMessage, ''];
+      entry.countdown.textContent = countdown && ` ${sentence(countdown)}`;
       clearSlowNote(entry);
       const text = `· ${sentence(message)}`;
-      entry.message.textContent = text;
-      if (source === 'website') {
+      if (entry.message.textContent !== text) entry.message.textContent = text;
+      if (source === 'website' && !countdown) {
         entry.timer = setTimeout(() => {
           entry.timer = null;
           entry.message.textContent = `${text} ${SLOW_STEP_NOTE}`;

@@ -63,6 +63,11 @@ export async function loadCourse(db, courseCode) {
   }
 }
 
+/** loadCourse for every course a student is in. */
+export async function loadCourses(db, courseCodes) {
+  await Promise.all([...new Set(courseCodes || [])].map(code => loadCourse(db, code)));
+}
+
 export function getCourse(courseCode) {
   const code = String(courseCode || '').trim().toUpperCase();
   if (!code) return null;
@@ -80,16 +85,49 @@ function typeWordPattern(word) {
   return new RegExp(`(^|[^a-z])${escaped}(s|es)?($|[^a-z])`);
 }
 
+// "Final Report" and "Final Group Presentation" are not the final exam.
+const NOT_THE_FINAL = /\bfinal\b(?=\s+(?:(?!exam)\w+\s+)?(?:project|report|presentation|paper|essay|proposal|draft|reflection|poster|demo|portfolio|write-?up|artifact|submission|video|slide)s?\b)/g;
+
+// "Midterm Survey" and "Homework 5 Survey" are surveys, whatever else they name.
+const ENDS_IN_SURVEY = /\bsurveys?(?:\s+#?\d+)?\s*$/;
+
+// A type an instructor typed in is stored on the assignment as "custom:Reading Response".
+const CUSTOM_TYPE = /^custom:/i;
+const MAX_TYPE_NAME_LENGTH = 30;
+
 /**
- * A valid type id: the one given (from the website reader or the instructor)
- * or, failing that, the first type whose words begin a word of the title
- * ("Problem Set 3" -> homework, "Midterm Exam" -> midterm), else "other".
+ * A type an instructor typed in, as { value, id, name, label }: "value" is what the
+ * assignment stores, "id" the key of the students' settings (the same for "Reading
+ * Response" and "reading  response"). Null for anything else.
+ */
+export function customType(given) {
+  if (!CUSTOM_TYPE.test(String(given || ''))) return null;
+  const typed = String(given).replace(CUSTOM_TYPE, '').normalize('NFC').replace(/[\p{C}\s]+/gu, ' ').trim();
+  const name = [...typed].slice(0, MAX_TYPE_NAME_LENGTH).join('').trim();
+  const slug = name.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
+  return slug ? { value: `custom:${name}`, id: `custom-${slug}`, name, label: name } : null;
+}
+
+/** The shared type a typed-in name already means ("quizzes" -> quiz), if any. */
+function sharedTypeNamed(name) {
+  const wanted = name.toLowerCase();
+  return assignmentTypes().find(({ id, name: own, label, keywords }) =>
+    [id, own, label, ...(keywords || [])].some(word => word.toLowerCase() === wanted));
+}
+
+/**
+ * A valid type: the one given (from the website reader or the instructor, who may
+ * have typed their own) or, failing that, the first type whose words begin a word of
+ * the title ("Problem Set 3" -> homework, "Midterm Exam" -> midterm), else "other".
  */
 export function assignmentTypeFor(title, given) {
   const types = assignmentTypes();
+  const custom = customType(given);
+  if (custom) return sharedTypeNamed(custom.name)?.id || custom.value;
   const wanted = String(given || '').trim().toLowerCase();
   if (types.some(type => type.id === wanted)) return wanted;
-  const name = String(title || '').toLowerCase();
+  const name = String(title || '').toLowerCase().replace(NOT_THE_FINAL, ' ');
+  if (ENDS_IN_SURVEY.test(name)) return 'survey';
   for (const type of types) {
     if ((type.keywords || []).some(word => typeWordPattern(word).test(name))) {
       return type.id;

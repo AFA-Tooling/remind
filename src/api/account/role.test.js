@@ -16,8 +16,14 @@ function makeDb(existing = null, { students = [] } = {}) {
   let documentId;
   const db = {
     collection(name) {
-      assert.ok(['user_profiles', 'students'].includes(name), name);
+      assert.ok(['user_profiles', 'students', 'instructor_allowlist', 'instructor_requests', 'instructor_course_staff'].includes(name), name);
       return {
+        where: (field, op, value) => ({
+          get: async () => ({
+            docs: [...docs].filter(([key, data]) => key.startsWith(`${name}/`) && data[field] === value)
+              .map(([key, data]) => ({ id: key.slice(name.length + 1), data: () => data })),
+          }),
+        }),
         doc(id) {
           if (name === 'user_profiles') documentId = id;
           const key = `${name}/${id}`;

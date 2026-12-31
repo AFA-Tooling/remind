@@ -1023,3 +1023,92 @@ a {
         animation-duration: 2.4s;
     }
 }
+
+/* After the label of a field that must be filled in. */
+.required-star { color: #c0392b; }
+
+/* The course forms' menus, with an arrow that isn't against the edge. */
+#course-time-zone, #course-release-source {
+    appearance: none;
+    padding-right: 36px;
+    background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23001a52' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E") no-repeat right 14px center / 14px;
+}
+
+/* A reminder switch and the menu that belongs to it, in one box. */
+.course-reminder-card { flex-direction: column; gap: 12px; cursor: default; }
+.course-reminder-choice { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.course-reminder-detail { box-sizing: border-box; width: 100%; padding-left: 26px; }
+.course-reminder-detail .label { margin: 0 0 6px; font-size: 13px; line-height: 1.4; }
+.course-reminder-detail .channel-field { display: block; box-sizing: border-box; min-height: 40px; margin: 0; font: inherit; font-size: 14px; }
+
+/* A short label with an "i" after it; the explanation shows at once on hover, focus or tap. */
+.hint { position: relative; display: inline-flex; align-items: center; gap: 5px; min-height: 0; margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; line-height: 1.4; text-align: left; cursor: help; }
+:is(h2, h3, h4) > .hint { gap: 10px; }
+.hint[hidden] { display: none; }
+.hint::before { content: 'i'; order: 1; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 14px; height: 14px; border: 1.3px solid currentColor; border-radius: 50%; font: 700 9px/1 Georgia, serif; opacity: .75; transition: background-color 80ms, color 80ms, opacity 80ms; }
+.hint:is(:hover, :focus-visible)::before { opacity: 1; background: var(--olive-dark); border-color: var(--olive-dark); color: #fff; }
+.hint:focus-visible { outline: 2px solid var(--olive); outline-offset: 2px; border-radius: 4px; }
+.hint::after { content: attr(data-hint); position: absolute; z-index: 30; left: 0; bottom: calc(100% + 7px); box-sizing: border-box; width: max-content; max-width: min(270px, 70vw); padding: 8px 11px; border-radius: 7px; background: #222; color: #fff; font-size: 12px; font-weight: 500; line-height: 1.45; text-align: left; white-space: pre-line; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 80ms ease; }
+.hint:is(:hover, :focus-visible)::after { opacity: 1; visibility: visible; }
+
+/* Adding people by hand or from a CSV file (people-list.js) */
+.people-adder textarea { display: block; width: 100%; margin: 0; min-height: 76px; resize: vertical; font: inherit; font-size: 14px; line-height: 1.5; }
+.people-adder textarea::placeholder { color: #8a8a8a; opacity: 1; }
+.people-adder-preview { margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
+.people-adder-counts { padding: 8px 12px; border-bottom: 1px solid var(--line); font-weight: 600; }
+.people-adder-note { margin-top: 2px; color: var(--muted); font-weight: 400; }
+.people-adder-preview ul { max-height: 170px; margin: 0; padding: 4px 12px; overflow-y: auto; list-style: none; }
+.people-adder-preview li { display: flex; justify-content: space-between; gap: 16px; padding: 4px 0; overflow-wrap: anywhere; }
+.people-adder-preview em { color: var(--muted); font-style: normal; }
+.people-warning { color: #b4570b; }
+.people-adder-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+.people-adder-upload { cursor: pointer; }
+.people-adder-upload:focus-within { outline: 2px solid var(--olive); outline-offset: 2px; }
+.people-adder-upload input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.people-adder-status { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
+.people-adder-status:empty { display: none; }
+.people-adder-status.is-error { color: #c0392b; }
+
+/* The People window of a course (course-people.js); confirmations open over it. */
+#course-announcement-modal.active { display: flex; }
+#course-announcement-modal .modal-content { box-sizing: border-box; width: min(600px, calc(100vw - 32px)); max-width: 600px; max-height: 88vh; padding: 24px 26px; overflow-y: auto; text-align: left; }
+#course-announcement-modal .modal-content > p { margin: 10px 0 14px; font-size: 14px; line-height: 1.5; }
+#course-announcement-modal .modal-content > .course-people-waiting { font-size: 13px; }
+#course-announcement-modal textarea { display: block; box-sizing: border-box; width: 100%; margin: 0; resize: vertical; font: inherit; font-size: 14px; line-height: 1.55; }
+.course-announcement-actions { display: flex; align-items: center; justify-content: flex-end; gap: 14px; margin-top: 14px; color: var(--muted); font-size: 13px; }
+#course-people-modal { z-index: 990; }
+#course-people-modal.active { display: flex; }
+#course-people-modal .modal-content { display: flex; flex-direction: column; box-sizing: border-box; width: min(760px, calc(100vw - 32px)); max-width: 760px; height: min(640px, 88vh); padding: 24px 26px; outline: 0; overflow-y: auto; text-align: left; }
+.course-people-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.course-people-head h2 { margin: 0; font-size: 19px; }
+.course-people-close { width: 34px; height: 34px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 24px; line-height: 1; cursor: pointer; }
+.course-people-close:hover { background: var(--pale); color: var(--text); }
+.course-people-tabs { display: flex; gap: 4px; margin: 14px 0; border-bottom: 1px solid var(--line); }
+.course-people-tabs[hidden] { display: none; }
+.course-people-tabs button { padding: 8px 14px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; }
+.course-people-tabs button[aria-selected="true"] { border-bottom-color: var(--gold); color: var(--text); font-weight: 600; }
+.course-people-bar { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 12px; margin-bottom: 10px; }
+.course-people-bar input { display: block; flex: 1 1 180px; min-width: 0; margin: 0; font-size: 14px; }
+.course-people-summary { color: var(--muted); font-size: 13px; }
+.course-people-add { margin-bottom: 16px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; }
+.course-people-add[hidden] { display: none; }
+.course-people-role { display: block; margin-bottom: 10px; font-size: 13px; font-weight: 600; }
+.course-people-waiting { margin: 0 0 14px; padding: 10px 14px; border-radius: 10px; background: #fff3c9; font-size: 13px; line-height: 1.5; }
+.course-people-waiting[hidden] { display: none; }
+.course-people-powers { margin: 0 0 12px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.course-people-powers p { margin: 0 0 4px; }
+.course-people-role select { display: block; width: 100%; margin: 6px 0 0; font: inherit; font-size: 14px; font-weight: 400; }
+.course-people-list table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.course-people-list :is(th, td) { padding: 9px 10px 9px 0; border-bottom: 1px solid var(--line); text-align: left; overflow-wrap: anywhere; }
+.course-people-list th { color: var(--muted); font-size: 12px; font-weight: 600; }
+.course-people-list th .hint::after { top: calc(100% + 7px); right: 0; bottom: auto; left: auto; }
+.course-people-list :is(th, td):last-child { width: 34px; padding-right: 0; }
+.course-people-none { color: var(--muted); }
+.course-people-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.course-people-remove { display: flex; margin: -5px 0; padding: 5px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
+.course-people-remove:is(:hover, :focus-visible) { background: var(--pale); color: #c0392b; }
+.course-people-remove svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+@media (max-width: 600px) {
+    .course-people-list { overflow-x: auto; }
+    .course-people-list table { min-width: 540px; }
+}

@@ -1,6 +1,7 @@
 import { getDb } from '../firestore.js';
 import { verifyUserAuth } from '../auth/verifyUser.js';
-import { isApprovedInstructor } from './instructorAccess.js';
+import { INSTRUCTOR_REQUESTS, canUseInstructorRole, isApprovedInstructor } from './instructorAccess.js';
+import { cleanName, normalizeEmail } from '../../shared/people.js';
 
 const VALID_ROLES = new Set(['student', 'instructor']);
 
@@ -16,8 +17,8 @@ function alreadyExists(error) {
  * is saved the first time, so this only falls back once per person.
  * Null when the user has neither (a new user, who picks a role).
  *
- * A saved 'instructor' role counts only when instructorApproved is true (the user
- * is on INSTRUCTOR_EMAILS). Otherwise it is ignored but left in place, so the
+ * A saved 'instructor' role counts only when instructorApproved is true (the user is
+ * on the instructor list or on a course's staff). Otherwise it is ignored but left in place, so the
  * user is treated as a student (or picks again) and gets their instructor role
  * back if they are approved later.
  */
@@ -53,8 +54,16 @@ export async function resolveAccountRole(db, uid, email, { instructorApproved = 
   return 'student';
 }
 
+/** Keeps the name on an instructor's sign-in account, which staff and instructor lists show. Never a student's. */
+async function saveAccountName(profileRef, name) {
+  const snapshot = await profileRef.get();
+  if (!name || !snapshot.exists || snapshot.data().name === name) return;
+  await profileRef.set({ name }, { merge: true });
+}
+
+/** GET, PUT: the account's role. POST { note }: asks an admin for instructor access. */
 export default async function handler(req, res, deps = {}) {
-  if (!['GET', 'PUT'].includes(req.method)) {
+  if (!['GET', 'PUT', 'POST'].includes(req.method)) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
@@ -73,8 +82,12 @@ export default async function handler(req, res, deps = {}) {
 
   if (req.method === 'GET') {
     try {
-      const canBeInstructor = isApprovedInstructor(auth);
+      const canBeInstructor = await canUseInstructorRole(db, auth);
       const role = await resolveAccountRole(db, auth.uid, auth.email, { instructorApproved: canBeInstructor });
+      if (role === 'instructor') {
+        await saveAccountName(profileRef, cleanName(auth.name))
+          .catch(error => console.error('Saving the account name failed:', error));
+      }
       return res.status(200).json({ success: true, role, can_be_instructor: canBeInstructor });
     } catch (error) {
       console.error('Account role lookup failed:', error);
@@ -82,30 +95,57 @@ export default async function handler(req, res, deps = {}) {
     }
   }
 
-  if (req.method === 'PUT') {
-    let body;
-    try {
-      body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body;
-    } catch {
-      return res.status(400).json({ error: 'Request body must be valid JSON' });
+  let body;
+  try {
+    body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body;
+  } catch {
+    return res.status(400).json({ error: 'Request body must be valid JSON' });
+  }
+
+  if (req.method === 'POST') {
+    const email = normalizeEmail(auth.email);
+    if (!email || auth.email_verified !== true) {
+      return res.status(403).json({ error: 'Verify your email address first, then request access.' });
     }
+    try {
+      if (await isApprovedInstructor(db, auth)) return res.status(200).json({ success: true, approved: true });
+      const requestRef = db.collection(INSTRUCTOR_REQUESTS).doc(email);
+      const earlier = await requestRef.get();
+      await requestRef.set({
+        email,
+        name: cleanName(auth.name),
+        note: typeof body?.note === 'string' ? body.note.replace(/\s+/g, ' ').trim().slice(0, 200) : '',
+        requested_at: earlier.exists ? earlier.data().requested_at : new Date().toISOString(),
+      });
+      return res.status(200).json({ success: true, requested: true });
+    } catch (error) {
+      console.error('Instructor access request failed:', error);
+      return res.status(500).json({ error: 'Could not send your request. Please try again.' });
+    }
+  }
+
+  if (req.method === 'PUT') {
     const role = body?.role;
     if (!VALID_ROLES.has(role)) {
       return res.status(400).json({ error: 'role must be student or instructor' });
     }
-    if (role === 'instructor' && !isApprovedInstructor(auth)) {
-      return res.status(403).json({
-        error: 'If you think this is a mistake, contact the AutoRemind team at autoremind@berkeley.edu.',
-        code: 'INSTRUCTOR_NOT_APPROVED',
-      });
-    }
 
     try {
+      if (role === 'instructor' && !await canUseInstructorRole(db, auth)) {
+        const email = normalizeEmail(auth.email);
+        const request = email ? await db.collection(INSTRUCTOR_REQUESTS).doc(email).get() : null;
+        return res.status(403).json({
+          error: 'This account isn’t on the instructor list yet.',
+          code: 'INSTRUCTOR_NOT_APPROVED',
+          requested: Boolean(request?.exists),
+        });
+      }
       const snapshot = await profileRef.get();
       const now = new Date().toISOString();
       await profileRef.set({
         email: auth.email || null,
         role,
+        ...(role === 'instructor' && cleanName(auth.name) ? { name: cleanName(auth.name) } : {}),
         created_at: snapshot.exists ? snapshot.data().created_at || now : now,
         updated_at: now,
       }, { merge: true });

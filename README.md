@@ -62,8 +62,9 @@ Serves the student dashboard and REST API. All Firestore access goes through `sr
 | `GET /api/reminders/get` | GET | Fetch student settings |
 | `POST /api/reminders/register` | POST | Create student doc on first login |
 | `POST /api/reminders/settings` | POST | Save reminder preferences |
-| `/api/account/role` | GET/PUT | Read or save the signed-in user's student/instructor role |
+| `/api/account/role` | GET/PUT/POST | Read or save the signed-in user's student/instructor role; POST asks an admin for instructor access |
 | `/api/instructor/courses` | GET/POST/PUT/DELETE | List, create, edit, review, finalize, and delete instructor courses |
+| `/api/instructor/people` | GET/POST/DELETE | A course's staff and students; add or remove instructors, TAs and hand-added students |
 | `POST /api/reminders/unsubscribe` | POST | Disable notification channels |
 | `GET /api/deadlines` | GET | Student's GradeSync deadlines |
 | `GET /api/resources` | GET | Resources for an assignment |
@@ -77,6 +78,7 @@ Serves the student dashboard and REST API. All Firestore access goes through `sr
 | `GET /api/google-calendar/status` | GET | Check the current user's Google Tasks connection |
 | `POST /api/google-calendar/sync` | POST | Create or update Google Tasks for assignments |
 | `POST /api/google-calendar/disconnect` | POST | Disconnect Google Tasks |
+| `/api/admin/instructors` | GET/POST/DELETE | Who may create courses, and requests for access (admin only) |
 | `GET /api/admin/students` | GET | All registered students (admin only) |
 | `GET /api/admin/deadlines` | GET | All deadlines (admin only) |
 | `GET /api/admin/resources` | GET/POST/PUT/DELETE | Assignment resources CRUD (admin only) |
@@ -108,6 +110,11 @@ Orchestrated by `services/gradesync_input/main.py`:
 | `instructor_courses` | `{firebase_uid}__{course_id}` | Instructor course details and linked assignment sources |
 | `instructor_course_assignments` | `{uid}__{course_id}__{assignment_id}` | Assignments and available due dates for instructor courses |
 | `instructor_course_assignment_reviews` | `{uid}__{course_id}__{assignment_id}` | Imported assignments awaiting instructor approval |
+| `instructor_allowlist` | `{email}` | People who may create courses |
+| `instructor_requests` | `{email}` | Requests for instructor access waiting for an admin |
+| `instructor_course_staff` | `{course doc}__{email}` | Instructors and TAs added to a course |
+| `instructor_course_students` | `{course doc}__{email}` | Students added by hand, kept when Gradescope is synced |
+| `instructor_course_waiting_rosters` | `{course doc}` | Gradescope's students of a course not published yet; publishing enrolls them and deletes this |
 | `message_delivery_logs` | auto-id | Record of every sent/failed reminder |
 
 ---
@@ -134,22 +141,48 @@ Students can opt in from the Assignments page by connecting Google Tasks. AutoRe
 
 After Google sign-in, users choose **Student** or **Instructor**. The choice is saved to their account and can be changed from the account menu. Instructors manage their courses at `/my-courses`.
 
+**Who can be an instructor:** people on the instructor list, which admins edit in the **Instructors** tab of `/admin.html` (type, paste, or upload a CSV); changes count right away. `INSTRUCTOR_EMAILS` still works too. Anyone else who picks Instructor can press **Request Access**, which an admin approves or declines in the same tab. Emails must be verified.
+
+**People in a course** (the people icon in the course's row):
+
+- **Staff:** a course's instructors add other instructors and TAs by email; they get in as soon as they sign in. An added instructor (`co_instructor` in the data) must be on the instructor list, and can do everything the creator can in that course (off the list, they lose it). A TA needn't be on the list, can't archive or delete the course or change its staff, and can't create courses unless they are on the list. New staff, and people an admin approves as instructors, get an email from AutoRemind's Gmail account (up to 50 at a time; `src/services/accessEmails.js`).
+- **Students:** name, email, whether they came from Gradescope or were added by hand, and whether they have an account. Phone numbers, reminder settings and study groups are not shown.
+- **Adding students by hand:** type or paste names and emails, or upload a CSV; a preview is shown before anything is saved. It makes no accounts and sends no emails. Students who already have an account get the course's reminders. Gradescope syncs keep hand-added students until they are removed here.
+
 1. Instructor creates a course with a name and, optionally, a term, a numeric Gradescope course ID, and a course website URL. A course can also be created with no linked source.
-2. AutoRemind imports assignments from the linked sources. When both are linked, items that describe the same deadline are combined into one, and Gradescope's name and due time win.
+2. AutoRemind imports assignments from the linked sources. When both are linked, items that describe the same deadline are combined into one, and Gradescope's name and due time win, except for placeholder dates outside the term (like 2050). Parts of a project that are due on different days stay separate, and so does a resubmission.
 3. Imported assignments are staged for review. The instructor edits, removes, or adds assignments, attaches named resource links, and chooses **Publish Assignments**.
-4. **Sync** re-reads the sources later. Assignments still in review are replaced with the fresh import, unless the instructor edited them; published assignments are never changed by a sync.
+4. **Sync** re-reads the sources later. Assignments still in review are replaced with the fresh import, unless the instructor edited them; published assignments are never changed by a sync. New links found for them wait for the instructor's approval.
 
 Each AutoRemind course has its own ID, separate from the Gradescope ID, so several terms can use the same Gradescope course. Courses can be edited, archived and restored, or deleted from the course actions menu. Assignments without a verified due date show "Due date not listed."
 
-**Course website imports** read only the course page (following same-site redirects). The HTML is trimmed to numbered lines with simple text substitutions, with no scraper or HTML parser, and a Groq model lists the deadlines. Code then checks the result against the page:
+**Course website imports** read the course page and up to six more pages of the site that say when work is due, like Labs, Projects or Syllabus (`gradesync_input/website_import.py`, `gradesync_input/website_pages.py`). A Groq model picks those pages from the site's menu. It reads the page with the schedule whole: it decides what is graded work, when each item is due, and when it is released. A second, shorter request shows the model only the lines that are still open, on any of the pages. Code makes no decisions about a page's layout, and has no rules for particular courses. It checks the model's answers against the pages:
 
-- Due dates are kept only when the page states them for that item.
-- Dates the page gives in a fixed form override the model: an item's own row in a schedule table ("HW 4 Due"), or the day heading above a "Homework 1 due" entry.
-- Numbered work the model missed (from links, labels, and table cells) is added for review.
-- Names for one deadline ("Cats project", "Project 2") are merged using the page's own links, labels, and cell styling.
+- A due date that is nowhere on the pages is dropped. Dates the page has, but not clearly for that item, are looked at a second time.
+- Every deadline the page states ("Project 4 Peer Comments Due") must be on the list. One the model left out twice is added.
+- Only due dates that the site gives are used. A general sentence ("Monday labs are due the following Thursday") gives none: that work is listed under "Missing Due Dates" until the instructor adds its date. A date that the model worked out from such a sentence is dropped.
+- Each assignment's own page is opened as well. The due date it states ("Due at: Tuesday, November 17th") is the one used, also when the schedule gives another. Only if that page's weekday doesn't fit its date this year does a due date stay that the schedule states itself. A date the page gives other work ("Deliverable: Lab 12 | Due Date: Fri, Nov 13" on a project's page) is used when that work has none.
+- Each part of a project that has its own due date, like "Project 4 Artifact", is its own assignment. Work with two names on the site ("Project 5" and "Final Project") is listed once, and projects that the schedule only names by topic ("Joins + QO") get their number when the projects page links the same address as "Project 3".
+- Each date keeps the page it was found on and the words found there. In review, its name ("Syllabus") links to that page.
+- When the site states exactly one deadline for an assignment, that is its due date, whatever the model read.
+- A release date is the one the site states, or else the day of the row the assignment is listed in. It is saved only when the page makes it certain. Otherwise it is shown in review as a suggestion, and used when the instructor publishes the assignment without changing it. An exam has one only if the site states it or the exam is open for several days (the first of them).
+- Practice exams are listed only if the site says that they count toward the grade, as the type of work they count as.
+- The term comes from the website. When the page gives weekdays with its dates, they must be right in that year.
+- Everything with a due date is under "Ready for Review", where the instructor checks all of it before publishing. "Missing Due Dates" lists only items without a due date. Under both headings a line warns that the AI can be wrong.
 - Incomplete imports are not saved.
 
-**Setup:** Add `autoremindberkeley@gmail.com` to each Gradescope course as a TA before importing. Set `GRADESCOPE_EMAIL`, `GRADESCOPE_PASSWORD`, and `GROQ_API_KEY` in `.env.local` (in production they come from Secret Manager). Instructors are never asked for these credentials.
+**Assignment resources** are found in the same import (`gradesync_input/website_resources.py`) and work on any course website. The model chooses up to three more pages of the site worth reading, catalogs what each lecture, week or unit has (readings, slides, recordings), then says which of them teach each assignment. An assignment gets at most eight links: its own page, material made for it, readings, then the lecture's recording, slides or page. Room that is left goes to the other lectures held since the last homework, lab or project of its kind. Discussion worksheets and solutions are left out.
+
+The model answers with link numbers, never addresses, and the code checks its answers against the page: each link has to be in the row of its lecture, lectures it skipped are asked for again, and so is an answer whose numbers slipped or whose lectures don't fit the assignments' subjects. If that fails twice, Sync Status says some resources were not found.
+
+- The model only picks from the site's numbered links, so it cannot make up an address. Links that no longer open, solutions, forms, past terms, and lectures held after the due date are left out.
+- During review, each assignment shows how many resources it has. They can be opened, changed or removed like any others.
+- For assignments already published, a sync lists newly found links under "New Resources Found". Students get them only once the instructor adds them. Links the instructor removes or discards are not offered again.
+- If the search cannot finish, the assignments are imported anyway, and Sync Status says that some resources were not found yet.
+
+A sync takes about four to nine requests to Groq and one to three minutes. Groq's free plan allows 8,000 tokens a minute, and 200,000 tokens and 100 requests a day, which is about 8 to 12 syncs. Most of that goes to resources, so `GROQ_RESOURCES_API_KEY` can hold a second key for them. Groq counts usage per account, not per key: a second key from the same account does not raise the limits.
+
+**Setup:** Add `autoremindberkeley@gmail.com` to each Gradescope course as a TA before importing. Set `GRADESCOPE_EMAIL`, `GRADESCOPE_PASSWORD`, and `GROQ_API_KEY` in `.env.local` (in production they come from Secret Manager). `GROQ_RESOURCES_API_KEY` is optional. Instructors are never asked for these credentials.
 
 ---
 
@@ -191,6 +224,7 @@ See `.env.example` for a full template. Key variables:
 | `GRADESCOPE_EMAIL` | Node/Python | Shared Gradescope account email; configure locally in `.env.local` or in production from Secret Manager |
 | `GRADESCOPE_PASSWORD` | Node/Python | Shared Gradescope account password; configure locally in `.env.local` or in production from Secret Manager |
 | `GROQ_API_KEY` | Python | Groq API key for course website assignment extraction; configure locally or as the `GROQ_API_KEY` Secret Manager secret in production |
+| `GROQ_RESOURCES_API_KEY` | Python | Optional second Groq key, from another Groq account, used only to find assignment resources. Without it `GROQ_API_KEY` is used. `deploy_web.sh` sets it in production; a deploy by `cloudbuild.yaml` alone leaves it out |
 | `ADMIN_EMAILS` | Node | Comma-separated admin email allowlist |
 
 ---
