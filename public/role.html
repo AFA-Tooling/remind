@@ -119,8 +119,8 @@
           } catch (e) {
             console.error('Could not save account role:', e);
             if (e.code === 'INSTRUCTOR_NOT_APPROVED' && window.showInstructorAccessDenied) {
-              // Not on the approved instructor list: the same popup as the account menu.
-              window.showInstructorAccessDenied(e.message);
+              // Not on the instructor list: the same popup as the account menu.
+              window.showInstructorAccessDenied(e.requested);
             } else {
               showRoleError('Could not save your role. Please try again.');
             }

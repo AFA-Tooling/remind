@@ -444,17 +444,17 @@
 
   <!-- FOOTER -->
 
+  <script src="due-dates.js"></script>
   <script>
-    function formatDate(isoStr) {
+    // zone: only for assignments that aren't simply on Pacific time.
+    function formatDate(isoStr, zone) {
       if (!isoStr) return 'TBD';
-      const d = new Date(isoStr);
-      if (isNaN(d)) return isoStr;
-      return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+      return DueDates.format(isoStr, { weekday: true, zone });
     }
 
     function isOverdue(isoStr) {
       if (!isoStr) return false;
-      return new Date(isoStr) < new Date();
+      return DueDates.moment(isoStr) < new Date();
     }
 
     function escapeHtml(str) {
@@ -520,10 +520,10 @@
       resourceModal.classList.remove('active');
     }
 
-    async function openResourceModal(assignmentName, due, courseCode) {
+    async function openResourceModal(assignmentName, due, courseCode, zone) {
       resourceModalTitle.textContent = assignmentName;
       const overdue = isOverdue(due);
-      resourceModalDue.textContent = due ? `Due ${formatDate(due)}` : '';
+      resourceModalDue.textContent = due ? `Due ${formatDate(due, zone)}` : '';
       resourceModalDue.className = 'resource-modal-due' + (overdue ? ' overdue' : '');
       resourceModalContent.innerHTML = '<p style="color:var(--muted);font-size:14px;padding:16px 0">Loading resources...</p>';
       resourceModal.classList.add('active');
@@ -571,6 +571,7 @@
             data-name="${escapeHtml(d.assignment_name || '')}"
             data-due="${escapeHtml(d.due || '')}"
             data-course="${escapeHtml(d.course_code || '')}"
+            data-zone="${escapeHtml(d.time_zone || '')}"
             data-url="${escapeHtml(d.html_url || '')}"
             data-key="${escapeHtml(key)}">
             <div class="assignment-info">
@@ -586,7 +587,7 @@
               ${!d.due && viewingAsInstructor
                 ? 'No Due Date'
                 : `<span class="due-label">Due</span>
-              ${escapeHtml(formatDate(d.due))}`}
+              ${escapeHtml(formatDate(d.due, d.time_zone))}`}
             </div>
             <svg class="assignment-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="16" height="16"><polyline points="9 18 15 12 9 6"></polyline></svg>
           </div>`;
@@ -619,7 +620,7 @@
           if (card.dataset.url) {
             window.open(card.dataset.url, '_blank', 'noopener');
           } else {
-            openResourceModal(card.dataset.name, card.dataset.due, card.dataset.course);
+            openResourceModal(card.dataset.name, card.dataset.due, card.dataset.course, card.dataset.zone);
           }
         };
         card.addEventListener('click', (e) => {
@@ -669,6 +670,10 @@
           enrolled = courses.length > 0;
           gradescopeDeadlines = courses.flatMap(course => (course.assignments || []).map(assignment => ({
             ...assignment,
+            // The instructor's copy is in the course's time zone; this page works with exact moments.
+            due: DueDates.moment(assignment.due, assignment.timezone || course.timezone)?.toISOString() || null,
+            time_zone: [assignment.timezone, course.timezone].some(zone => zone && zone !== DueDates.BERKELEY)
+              ? assignment.timezone || course.timezone : null,
             course_code: course.course_name,
             source: 'gradescope',
           })));
@@ -703,7 +708,7 @@
         allDeadlines.sort((a, b) => {
           if (!a.due) return 1;
           if (!b.due) return -1;
-          return new Date(a.due) - new Date(b.due);
+          return DueDates.moment(a.due) - DueDates.moment(b.due);
         });
         if (allDeadlines.length === 0 && !enrolled && canvasDeadlines.length === 0) {
           if (accountRole === 'instructor') {
@@ -714,8 +719,8 @@
         }
 
         const now = new Date();
-        const upcoming = allDeadlines.filter(d => !isAssignmentCompleted(d) && (!d.due || new Date(d.due) >= now));
-        const past = allDeadlines.filter(d => isAssignmentCompleted(d) || (d.due && new Date(d.due) < now));
+        const upcoming = allDeadlines.filter(d => !isAssignmentCompleted(d) && (!d.due || DueDates.moment(d.due) >= now));
+        const past = allDeadlines.filter(d => isAssignmentCompleted(d) || (d.due && DueDates.moment(d.due) < now));
         const hasPast = past.length > 0;
         if (upcoming.length === 0 && allDeadlines.length === 0) {
           emptyEl.style.display = 'block';

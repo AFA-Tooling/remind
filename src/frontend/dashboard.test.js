@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { JSDOM } from 'jsdom';
+import { JSDOM, VirtualConsole } from 'jsdom';
 
 // Runs the real public/index.html in a simulated browser (jsdom) with a fake
 // signed-in student and fake /api responses, then clicks through the
@@ -17,9 +17,9 @@ const PUBLIC = (name) => fileURLToPath(new URL(`../../public/${name}`, import.me
 // (course-progress.js) is inlined, as a browser would load it.
 const PAGE_HTML = readFileSync(PUBLIC('index.html'), 'utf8')
   .replace('<!-- HEADER -->', readFileSync(PUBLIC('_header.html'), 'utf8'))
-  .replace('<!-- FOOTER -->', readFileSync(PUBLIC('_footer.html'), 'utf8'))
-  .replace('<script src="course-progress.js"></script>',
-    () => `<script>${readFileSync(PUBLIC('course-progress.js'), 'utf8')}</script>`);
+  .replace('<!-- FOOTER -->', readFileSync(PUBLIC('_footer.html'), 'utf8'));
+const COURSE_PROGRESS_JS = readFileSync(PUBLIC('course-progress.js'), 'utf8');
+const DUE_DATES_JS = readFileSync(PUBLIC('due-dates.js'), 'utf8');
 
 const CS61A = {
   course_code: 'CS61A',
@@ -64,8 +64,12 @@ const fakeResponse = (status, body) => ({
 async function loadDashboard({ data = studentData(), getStatus = 200, holdSaves = false } = {}) {
   const saves = [];
   const pending = [];
+  // The page's own log lines stay off stdout, where Node 20's test runner can mistake them for results.
+  const virtualConsole = new VirtualConsole();
+  for (const kind of ['error', 'warn', 'jsdomError']) virtualConsole.on(kind, (...args) => console.error(...args));
   const dom = new JSDOM(PAGE_HTML, {
     url: 'http://localhost/index.html',
+    virtualConsole,
     runScripts: 'dangerously',
     pretendToBeVisual: true,
     beforeParse(window) {
@@ -74,6 +78,8 @@ async function loadDashboard({ data = studentData(), getStatus = 200, holdSaves 
       window.FIREBASE_AUTH_DOMAIN = 'test';
       window.confirm = () => true;
       window.HTMLElement.prototype.scrollIntoView = () => {};
+      window.eval(DUE_DATES_JS);
+      window.eval(COURSE_PROGRESS_JS); // the page's script needs CourseProgress
 
       const user = { email: 'student@berkeley.edu', getIdToken: async () => 'token' };
       window.auth = {
@@ -580,4 +586,36 @@ test('course names are escaped in the buttons', async (t) => {
   untickSync(d);
   assert.equal(d.doc.querySelector('#settings-course-tabs img'), null);
   assert.ok(tabLabels(d).includes('<img src=x onerror=alert(1)>'));
+});
+
+// --- instructor-created courses with an "other" type -------------------------
+
+const CS70 = {
+  course_code: 'CS70-FA26',
+  display_name: 'CS 70',
+  categories: [{ id: 'homework', label: 'Homework' }, { id: 'other', label: 'Other' }],
+  features: {},
+};
+
+test('a course with its own "other" type gets one Other / bCourses row, never greyed', async (t) => {
+  const d = await loadDashboard({ data: studentData({
+    course_code: 'CS70-FA26', course: CS70, courses: [CS70], course_codes: ['CS70-FA26'],
+    category_prefs: { homework: true, other: false },
+  }) });
+  t.after(d.close);
+  assert.deepEqual(d.rowTypes(), ['homework', 'other']);
+  assert.equal(d.$('#cat-other').checked, false);
+  assert.equal(d.row('other').classList.contains('is-off'), false, 'bCourses reminders can still be set');
+});
+
+test('separate settings keep an instructor course\'s "other" reminders on', async (t) => {
+  const d = await loadDashboard({ data: multiData({
+    courses: [CS61A, CS70], course_codes: ['CS61A', 'CS70-FA26'],
+    category_prefs: { lab: true, homework: true, quiz: true, project: true, other: true },
+  }) });
+  t.after(d.close);
+  assert.deepEqual(d.rowTypes(), ['lab', 'homework', 'quiz', 'project', 'other']);
+  untickSync(d); // shows CS 61A; CS 70's panel is never opened
+  const sent = await saveAndGet(d);
+  assert.deepEqual(sent.course_settings['CS70-FA26'].category_prefs, { homework: true, other: true });
 });

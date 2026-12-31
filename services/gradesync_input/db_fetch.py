@@ -29,6 +29,7 @@ from shared.courses import (
     get_course,
     instructor_course_codes,
     load_instructor_courses,
+    release_reminders_enabled,
     reminders_off_for_category,
     should_apply_project_early,
     student_course_codes,
@@ -309,7 +310,13 @@ def load_deadlines_from_rows(
             continue
 
         release_date = parse_deadline(str(release_str) if release_str is not None else "")
-        record: DeadlineRecord = {"due": due_date, "release": release_date}
+        # The day to announce it, when that isn't the release day (an instructor
+        # approved it late). Only instructor-created courses have one.
+        notice_str = raw_row.get("release_notice")
+        notice_date = parse_deadline(str(notice_str)) if notice_str else None
+        record: DeadlineRecord = {"due": due_date, "release": release_date, "release_notice": notice_date}
+        if raw_row.get("time_zone"):
+            record["time_zone"] = raw_row["time_zone"]
 
         course_deadlines = deadlines.setdefault(course_code, {"code": {}, "name": {}})
 
@@ -439,6 +446,8 @@ def attach_deadlines_to_resources(
             if matched:
                 entry["deadline"] = matched["due"]
                 entry["release"] = matched.get("release")
+                entry["release_notice"] = matched.get("release_notice")
+                entry["time_zone"] = matched.get("time_zone")
 
 
 def _add_deadline_only_entries(
@@ -559,6 +568,36 @@ def build_assignment_lookup(
     return lookup
 
 
+def load_archived_course_codes(db: firestore.Client) -> set:
+    """Codes (upper case) of the instructor courses their instructor has archived.
+
+    Read from the instructor's own course record, so archiving and restoring take
+    effect on the next run with nothing else to update.
+    """
+    archived = set()
+    for doc in db.collection("instructor_courses").stream():
+        course = doc.to_dict() or {}
+        code = str(course.get("course_code") or "").strip().upper()
+        if code and course.get("archived"):
+            archived.add(code)
+    return archived
+
+
+def drop_archived_courses(
+    assignment_lookup: Dict[str, Dict[str, Dict[str, Any]]], archived_codes: set
+) -> None:
+    """Empty the catalog of each archived course, so nothing in it is reminded about.
+
+    The course stays in the lookup: its students have nothing due, which is not the
+    same as a course code that matches no catalog (see _warn_unroutable_student).
+    """
+    for code in list(assignment_lookup):
+        if str(code).strip().upper() in archived_codes:
+            del assignment_lookup[code]
+    for code in archived_codes:
+        assignment_lookup[code] = {}
+
+
 def get_notification_frequency(student: Dict[str, Any], assignment_code: str) -> int:
     """Return student's notification window in days for a given assignment."""
 
@@ -667,6 +706,32 @@ def compute_personal_deadline(
     if not base_deadline:
         return None
     return base_deadline + timedelta(days=offset_days)
+
+
+def time_zone_of(record: Dict[str, Any]) -> ZoneInfo:
+    """The time zone of an assignment or its course (the instructor's choice), or Berkeley's."""
+    try:
+        return ZoneInfo(str(record.get("time_zone") or PROJECT_TZ.key))
+    except (KeyError, ValueError, OSError):
+        return PROJECT_TZ
+
+
+def in_time_zone(dt_value: datetime, zone: ZoneInfo) -> datetime:
+    """A deadline (Berkeley time when it names no zone) as a time in `zone`."""
+    if dt_value.tzinfo is None:
+        dt_value = dt_value.replace(tzinfo=PROJECT_TZ)
+    return dt_value.astimezone(zone)
+
+
+def format_due_day(dt_value: datetime, zone: ZoneInfo = PROJECT_TZ, named: bool = False) -> str:
+    """"October 7", or "October 7 at 5:00 PM" when it isn't due at the end of the day."""
+    dt_value = in_time_zone(dt_value, zone)
+    day = f"{dt_value.strftime('%B')} {dt_value.day}"
+    if (dt_value.hour, dt_value.minute) == (23, 59) and not named:
+        return day
+    time = f"{dt_value.hour % 12 or 12}:{dt_value.strftime('%M %p')}"
+    # `named`: the zone is given when a course isn't simply on Berkeley time.
+    return f"{day} at {time} {dt_value.strftime('%Z')}" if named else f"{day} at {time}"
 
 
 def format_due_datetime(dt_value: datetime) -> str:
@@ -830,8 +895,12 @@ def build_assignment_payload(
 
     freq_days = get_notification_frequency(student, code)
     reminder_days = get_reminder_days(student, freq_days, category.lower())
-    deadline_local = local_date(effective_deadline)
-    today_local = today.date() if today.tzinfo is None else today.astimezone(PROJECT_TZ).date()
+    # Days are counted on the course's calendar. Release notices go by Berkeley's,
+    # the calendar this job runs on.
+    zone = time_zone_of(entry)
+    deadline_local = in_time_zone(effective_deadline, zone).date()
+    today_local = in_time_zone(today, zone).date()
+    job_day = in_time_zone(today, PROJECT_TZ).date()
     delta_days = (deadline_local - today_local).days
 
     if is_target_student or debug:
@@ -856,10 +925,13 @@ def build_assignment_payload(
     # Release reminders are opt-out: a missing field counts as opted in, and only
     # an explicit False (student unchecked it in the portal) suppresses them.
     release_dt = entry.get("release")
+    # An instructor can also turn them off for their whole course.
     release_match = bool(
         student.get("release_reminder") is not False
+        and release_reminders_enabled(course_code)
         and release_dt
-        and local_date(release_dt) == today_local
+        and local_date(entry.get("release_notice") or release_dt) == job_day
+        and delta_days >= 0
     )
 
     if not due_match and not release_match:
@@ -893,6 +965,9 @@ def build_assignment_payload(
         "notification_window_days": freq_days,
         "resources": entry.get("resources", []),
         "reason": reason,
+        "time_zone": entry.get("time_zone"),
+        # Out before today: announced late, so not "Releases today".
+        "released_earlier": bool(release_dt and local_date(release_dt) < job_day),
     }
 
 
@@ -970,7 +1045,6 @@ def compose_message(
 ) -> str:
     if today is None:
         today = datetime.now(PROJECT_TZ)
-    today_local = today.date() if today.tzinfo is None else today.astimezone(PROJECT_TZ).date()
     preferred_name = (
         student.get("preferred_first_name")
         or student.get("first_name")
@@ -994,10 +1068,11 @@ def compose_message(
     lines = [f"Hey {preferred_name},", ""]
 
     if released:
-        lines.append("Releases today:")
+        late = any(a.get("released_earlier") for a in released)
+        lines.append("Newly released:" if late else "Releases today:")
         for assignment in released:
-            due_dt = assignment["personal_deadline"]
-            due_date_str = f"{due_dt.strftime('%B')} {due_dt.day}"
+            due_date_str = format_due_day(
+                assignment["personal_deadline"], time_zone_of(assignment), named=bool(assignment.get("time_zone")))
             _render_assignment_bullet(
                 lines, assignment, next_bullet(), f"due on {due_date_str}", include_resources,
                 with_course,
@@ -1009,9 +1084,9 @@ def compose_message(
         lines.append("Heads-up: you have upcoming assignments due soon:")
         for assignment in due_soon:
             due_dt = assignment["personal_deadline"]
-            deadline_local = local_date(due_dt)
-            days_until = (deadline_local - today_local).days
-            due_date_str = f"{due_dt.strftime('%B')} {due_dt.day}"
+            zone = time_zone_of(assignment)
+            days_until = (in_time_zone(due_dt, zone).date() - in_time_zone(today, zone).date()).days
+            due_date_str = format_due_day(due_dt, zone, named=bool(assignment.get("time_zone")))
             if days_until == 0:
                 days_label = "due today"
             elif days_until == 1:
@@ -1263,6 +1338,14 @@ def gather_reminders(
         instructor_codes=instructor_course_codes(),
         debug=args.debug,
     )
+    try:
+        # Only instructor courses can be archived; a courses.json course never is.
+        archived_codes = load_archived_course_codes(db) & instructor_course_codes()
+        drop_archived_courses(assignment_lookup, archived_codes)
+        if archived_codes:
+            print(f"🗄️  No reminders for archived courses: {', '.join(sorted(archived_codes))}")
+    except Exception as error:  # must not stop the other courses' reminders
+        print(f"⚠️  Could not check for archived courses: {error}")
 
     submission_rows = fetch_collection_docs(db, "assignment_submissions", debug=args.debug)
     submission_lookup = build_submission_lookup(submission_rows)

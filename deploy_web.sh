@@ -140,6 +140,8 @@ GOOGLE_CALENDAR_CLIENT_SECRET="$(_env_get GOOGLE_CALENDAR_CLIENT_SECRET)"
 GRADESCOPE_EMAIL="$(_env_get GRADESCOPE_EMAIL)"
 GRADESCOPE_PASSWORD="$(_env_get GRADESCOPE_PASSWORD)"
 GROQ_API_KEY="$(_env_get GROQ_API_KEY)"
+# Optional: a second key for finding assignment resources. Without it GROQ_API_KEY does both.
+GROQ_RESOURCES_API_KEY="$(_env_get GROQ_RESOURCES_API_KEY)"
 # .env.local holds the localhost callback, so production's is set here
 GOOGLE_CALENDAR_REDIRECT_URI="https://autoremind.eecs.berkeley.edu/api/google-calendar/callback"
 
@@ -159,6 +161,9 @@ create_or_update_secret_from_value "GOOGLE_CALENDAR_REDIRECT_URI"  "$GOOGLE_CALE
 create_or_update_secret_from_value "GRADESCOPE_EMAIL"              "$GRADESCOPE_EMAIL"
 create_or_update_secret_from_value "GRADESCOPE_PASSWORD"           "$GRADESCOPE_PASSWORD"
 create_or_update_secret_from_value "GROQ_API_KEY"                  "$GROQ_API_KEY"
+if [[ -n "$GROQ_RESOURCES_API_KEY" ]]; then
+    create_or_update_secret_from_value "GROQ_RESOURCES_API_KEY"    "$GROQ_RESOURCES_API_KEY"
+fi
 
 # File-mounted secrets (for Python email service)
 create_or_update_secret_from_file "oauth_client_secret"     "services/config/oauth_client_secret.json"
@@ -189,6 +194,11 @@ SECRETS=(
     GRADESCOPE_PASSWORD
     GROQ_API_KEY
 )
+OPTIONAL_SECRETS=""
+if [[ -n "$GROQ_RESOURCES_API_KEY" ]]; then
+    SECRETS+=(GROQ_RESOURCES_API_KEY)
+    OPTIONAL_SECRETS="GROQ_RESOURCES_API_KEY=GROQ_RESOURCES_API_KEY:latest,"
+fi
 for SECRET in "${SECRETS[@]}"; do
     gcloud secrets add-iam-policy-binding "$SECRET" \
         --member="serviceAccount:${COMPUTE_SA}" \
@@ -231,6 +241,7 @@ GOOGLE_CALENDAR_REDIRECT_URI=GOOGLE_CALENDAR_REDIRECT_URI:latest,\
 GRADESCOPE_EMAIL=GRADESCOPE_EMAIL:latest,\
 GRADESCOPE_PASSWORD=GRADESCOPE_PASSWORD:latest,\
 GROQ_API_KEY=GROQ_API_KEY:latest,\
+${OPTIONAL_SECRETS}\
 /secrets/oauth/oauth_client_secret.json=oauth_client_secret:latest,\
 /secrets/firebase_sa/firebase_service_account.json=firebase_service_account:latest,\
 /secrets/gmail/token.json=gmail_token:latest" \

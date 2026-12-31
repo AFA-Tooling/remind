@@ -48,6 +48,10 @@
   <!-- Styles are now external -->
   <link rel="stylesheet" href="style.css">
   <script src="course-progress.js"></script>
+  <script src="due-dates.js"></script>
+  <script src="people-list.js"></script>
+  <script src="course-people.js"></script>
+  <script src="course-announcement.js"></script>
 
   <style id="auth-guard">
     body>*:not(#auth-loading) {
@@ -84,6 +88,7 @@
     .instructor-course-detail .divider { margin: 14px 0 18px; }
     .instructor-course-detail > .divider { margin: 2px 0 2px; }
     .instructor-course-toolbar { display: flex; justify-content: flex-end; gap: 6px; min-height: 36px; margin: 8px 0 4px; }
+    .instructor-course-role { align-self: center; margin-right: auto; padding: 2px 9px; border-radius: 999px; background: var(--pale); color: var(--olive-dark); font-size: 12px; font-weight: 600; }
     .instructor-course-toolbar-button { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
     .instructor-course-toolbar-button:hover,
     .instructor-course-toolbar-button:focus-visible { background: var(--pale); color: var(--olive-dark); }
@@ -115,6 +120,9 @@
     #instructor-course-confirm-modal h2 { margin: 0 0 10px; font-size: 19px; }
     #instructor-course-confirm-message { margin: 0; color: var(--muted); line-height: 1.5; }
     .instructor-course-confirm-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
+    .instructor-course-confirm-actions .btn:disabled { opacity: .65; cursor: progress; }
+    .instructor-course-confirm-actions .is-busy { display: inline-flex; align-items: center; gap: 8px; }
+    .instructor-course-confirm-actions .is-busy::before { content: ''; width: 14px; height: 14px; box-sizing: border-box; border: 2px solid rgba(255,255,255,.45); border-top-color: #fff; border-radius: 50%; animation: course-progress-spin .8s linear infinite; }
     #instructor-course-confirm-submit.is-danger { border-color: #c0392b; background: #c0392b; color: #fff; }
     #instructor-course-confirm-submit.is-danger:hover { border-color: #962d22; background: #962d22; }
     .instructor-course-meta { color: var(--muted); font-size: 13px; }
@@ -126,14 +134,14 @@
     .instructor-assignment-review-name input { flex: 0 0 auto; }
     .instructor-assignment-name { min-width: 0; }
     .instructor-term-mismatch { margin: 4px 0 0; color: #b4570b; font-size: 13px; font-weight: 500; }
-    .instructor-review-section-title { margin: 22px 0 4px; font-size: 15px; font-weight: 600; }
-    .instructor-review-section-title:first-of-type { margin-top: 20px; }
-    .instructor-review-section-note { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
+    .instructor-review-section-title { margin: 34px 0 6px; font-size: 19px; font-weight: 700; line-height: 1.3; }
+    .instructor-review-section-title:first-of-type { margin-top: 18px; }
+    .instructor-review-section-title:first-child { margin-top: 2px; }
     .instructor-merged-versions { margin-top: 3px; font-size: 12px; }
     .instructor-merged-versions > summary { color: var(--muted); cursor: pointer; width: fit-content; }
     .instructor-merged-versions > summary:hover { color: var(--olive-dark); }
     .instructor-merged-versions ul { margin: 6px 0 2px; padding: 0 0 0 14px; border-left: 2px solid var(--line); list-style: none; }
-    .instructor-merged-versions li { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; color: var(--muted); }
+    .instructor-merged-versions li { padding: 2px 0; color: var(--muted); }
     .instructor-merged-versions li span:first-child { color: var(--ink, inherit); }
     .instructor-merged-toggle { display: block; margin-top: 5px; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; font-weight: 500; text-align: left; cursor: pointer; }
     .instructor-merged-toggle::before { content: '▶'; display: inline-block; margin-right: 4.5px; font-size: 10px; line-height: 1; transition: transform .15s; }
@@ -142,13 +150,52 @@
     .instructor-merged-version-rows { padding-left: 26px; border-bottom: 1px solid var(--line); }
     .instructor-merged-version-rows .instructor-assignment-row:last-child { border-bottom: 0; }
     .instructor-review-empty { margin: 4px 0 8px; color: var(--muted); font-size: 13px; }
-    .instructor-assignment-review-reason { display: block; margin-top: 5px; color: #b4570b; font-size: 12px; font-weight: 500; }
+    .instructor-assignment-dates .hint { justify-self: end; }
+    .instructor-assignment-dates .hint::after { left: auto; right: 0; }
+    .instructor-assignment-review-reason { color: #b4570b; font-size: 12px; font-weight: 500; }
     .instructor-assignment-source { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
-    .instructor-assignment-source span { padding: 1px 7px; border-radius: 999px; background: var(--pale); color: var(--olive-dark); font-size: 11px; font-weight: 600; white-space: nowrap; }
+    .instructor-assignment-source > * { padding: 1px 7px; border-radius: 999px; background: var(--pale); color: var(--olive-dark); font-size: 11px; font-weight: 600; white-space: nowrap; }
+    .instructor-date-source { text-decoration: underline; text-decoration-color: rgba(0,26,82,.35); text-underline-offset: 2px; cursor: pointer; }
+    .instructor-date-source:hover { text-decoration-color: currentColor; }
+    .instructor-date-source::before { content: none; }
+    .instructor-assignment-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 7px; }
+    .instructor-assignment-tags .instructor-assignment-source { margin-top: 0; }
+    .instructor-assignment-type, :is(#instructor-assignment-modal-type, #instructor-assignment-modal-zone) {
+      appearance: none; cursor: pointer; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23001a52' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E") no-repeat right 7px center / 11px;
+    }
+    :is(#instructor-assignment-modal-type, #instructor-assignment-modal-zone) { padding-right: 34px; background-position: right 12px center; background-size: 14px; }
+    .instructor-assignment-type { field-sizing: content; max-width: 100%; min-height: 0; margin: 0; padding: 1px 22px 1px 9px; border: 1px solid #cfd6e4; border-radius: 999px; color: var(--olive-dark); font: inherit; font-size: 11px; font-weight: 600; line-height: 1.5; transition: border-color .15s, background-color .15s; }
+    .instructor-assignment-type:hover { border-color: var(--olive); background-color: #f4f6fb; }
+    .instructor-assignment-type:focus-visible { outline: 2px solid var(--olive); outline-offset: 1px; }
+    .instructor-assignment-type:disabled { opacity: .55; cursor: progress; }
+    .instructor-assignment-type-name { width: 110px; margin: 0; padding: 1px 9px; border: 1px dashed #cfd6e4; border-radius: 999px; background: #fff; color: var(--text); font: inherit; font-size: 11px; line-height: 1.5; }
+    .instructor-assignment-type-name:focus { outline: 0; border: 1px solid var(--olive); }
+    #instructor-assignment-modal-type-name { margin-top: 8px; }
+    :is(.instructor-assignment-type-name, #instructor-assignment-modal-type-name)[hidden] { display: none; }
+    /* Browsers that allow it get a menu that matches the page; the rest show their own. */
+    @supports (appearance: base-select) {
+      .instructor-assignment-type, .instructor-assignment-type::picker(select),
+      :is(#instructor-assignment-modal-type, #instructor-assignment-modal-zone), :is(#instructor-assignment-modal-type, #instructor-assignment-modal-zone)::picker(select) { appearance: base-select; }
+      .instructor-assignment-type::picker-icon, :is(#instructor-assignment-modal-type, #instructor-assignment-modal-zone)::picker-icon { display: none; }
+      .instructor-assignment-type::picker(select), :is(#instructor-assignment-modal-type, #instructor-assignment-modal-zone)::picker(select) { margin: 5px 0; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: #fff; box-shadow: 0 5px 18px rgba(0,0,0,.12); }
+      .instructor-assignment-type::picker(select) { min-width: 150px; }
+      .instructor-assignment-type option, :is(#instructor-assignment-modal-type, #instructor-assignment-modal-zone) option { padding: 7px 10px; border-radius: 6px; color: var(--text); font-size: 13px; font-weight: 400; cursor: pointer; }
+      .instructor-assignment-type option:is(:hover, :focus), :is(#instructor-assignment-modal-type, #instructor-assignment-modal-zone) option:is(:hover, :focus) { outline: 0; background: var(--pale); }
+      .instructor-assignment-type option:checked, :is(#instructor-assignment-modal-type, #instructor-assignment-modal-zone) option:checked { color: var(--olive-dark); font-weight: 600; }
+    }
+    .instructor-assignment-notes { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin-top: 6px; }
+    .instructor-assignment-notes > * { margin-top: 0; }
+    .instructor-assignment-notes:empty { display: none; }
     .instructor-assignment-combined { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; font-weight: 400; }
     .instructor-assignment-name .instructor-assignment-resource-trigger { overflow-wrap: anywhere; text-align: left; }
     .instructor-assignment-name .instructor-course-meta { display: block; margin-top: 2px; }
-    .instructor-assignment-due { color: var(--olive-dark); font-size: 13px; font-weight: 600; text-align: right; white-space: nowrap; }
+    .instructor-assignment-dates { display: grid; gap: 2px; text-align: right; white-space: nowrap; }
+    .instructor-assignment-due { color: var(--olive-dark); font-size: 13px; font-weight: 600; }
+    .instructor-assignment-release { color: var(--muted); font-size: 12px; }
+    .instructor-assignment-modal-note { margin-top: 6px; color: var(--muted); font-size: 12px; }
+    .instructor-release-suggestion { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 10px; }
+    .instructor-release-suggestion button { border: 0; background: none; padding: 2px 0; color: var(--olive-dark); font: inherit; font-size: 12px; font-weight: 600; text-decoration: underline; cursor: pointer; }
+    .instructor-release-suggestion button:disabled { opacity: .5; cursor: default; }
     .instructor-assignment-menu { justify-self: end; }
     .instructor-assignment-menu .instructor-course-menu-items { top: 34px; right: 0; }
     .instructor-course-menu.instructor-assignment-menu.context-menu-open .instructor-course-menu-items { display: block; position: absolute; top: 34px; right: 0; left: auto; }
@@ -174,6 +221,8 @@
     .instructor-review-item-main { flex: 1; }
     .instructor-review-actions { display: flex; justify-content: flex-end; margin-top: 16px; }
     .instructor-new-assignment-review-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; }
+    .instructor-review-notice { display: flex; align-items: center; gap: 7px; margin: 8px 0 10px; color: #b4570b; font-size: 14px; font-weight: 600; line-height: 1.4; }
+    .instructor-review-notice svg { flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
     .instructor-discard-synced-button { border: 0; padding: 8px 0; background: transparent; color: #c0392b; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
     .instructor-discard-synced-button:hover { color: #962d22; text-decoration: underline; }
     .instructor-assignment-actions { display: flex; justify-content: flex-start; margin-top: 16px; }
@@ -181,7 +230,7 @@
     .instructor-review-footer .instructor-review-actions,
     .instructor-review-footer .instructor-assignment-actions { margin-top: 0; }
     .instructor-new-assignment-review { margin: 0 0 20px; padding: 14px; border: 1px solid var(--line); border-radius: 8px; }
-    .instructor-new-assignment-review h3 { margin: 0; font-size: 15px; }
+    .instructor-new-assignment-review h3 { margin: 0; font-size: 22px; }
     .instructor-course-sync-status p { margin: 4px 0; overflow-wrap: anywhere; }
     .instructor-assignment-resource-trigger { border: 0; padding: 0; background: none; color: var(--olive-dark); font: inherit; font-size: 15px; font-weight: 600; text-align: left; cursor: pointer; }
     .instructor-assignment-review-name > .instructor-assignment-name { font-size: 15px; }
@@ -197,7 +246,8 @@
     #instructor-assignment-modal .modal-content { width: min(520px, calc(100vw - 32px)); max-width: 520px; max-height: 88vh; overflow-y: auto; padding: 28px; text-align: left; }
     #instructor-assignment-modal h2 { margin: 0 0 18px; }
     .instructor-assignment-modal-field { display: block; margin-top: 16px; font-size: 13px; font-weight: 600; }
-    .instructor-assignment-modal-field input { display: block; box-sizing: border-box; width: 100%; min-height: 42px; margin-top: 6px; font-family: inherit; font-size: 15px; font-weight: 400; }
+    .instructor-assignment-modal-field input,
+    .instructor-assignment-modal-field select { display: block; box-sizing: border-box; width: 100%; min-height: 42px; margin-top: 6px; font-family: inherit; font-size: 15px; font-weight: 400; }
     #instructor-assignment-modal-name.assignment-name-missing { border-color: #c0392b; }
     .instructor-assignment-modal-resources { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--text); font-size: 13px; }
     .instructor-assignment-resource-fields { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.2fr) minmax(0, 1.4fr) 34px; gap: 8px; margin-top: 10px; }
@@ -213,6 +263,15 @@
     .instructor-assignment-resource-fields button:hover { color: #922b21; }
     .instructor-resource-item { display: flex; align-items: flex-start; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
     .instructor-resource-item:last-child { border-bottom: none; }
+    .instructor-resource-count { padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; font-weight: 500; text-align: left; cursor: pointer; }
+    .instructor-resource-count:hover { color: var(--olive-dark); text-decoration: underline; }
+    .instructor-assignment-name > .instructor-resource-count { display: block; margin-top: 4px; }
+    .instructor-found-resources { padding: 10px 0; border-bottom: 1px solid var(--line); }
+    .instructor-found-resources-head { display: flex; align-items: center; gap: 10px; }
+    .instructor-found-resources-head .instructor-assignment-name { flex: 1; min-width: 0; color: var(--olive-dark); font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+    .instructor-found-resources-head .instructor-merged-toggle { flex: none; margin-top: 0; }
+    .instructor-found-resources-list { padding: 4px 0 0 26px; }
+    .instructor-found-resources-list .instructor-resource-item { align-items: center; padding: 7px 0; border-bottom: 0; }
     .instructor-resource-type-tag { font-size: 11px; font-weight: 600; color: var(--olive-dark); background: var(--pale); padding: 2px 8px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; margin-top: 2px; }
     .instructor-resource-link { font-size: 14px; color: var(--olive); text-decoration: none; line-height: 1.4; word-break: break-word; overflow-wrap: anywhere; }
     .instructor-resource-link:hover { text-decoration: underline; }
@@ -221,8 +280,10 @@
     @media (max-width: 600px) {
       .instructor-assignment-row { grid-template-columns: minmax(0, 1fr) auto 34px; gap: 8px; }
       .instructor-assignment-review-content { grid-template-columns: minmax(0, 1fr); gap: 2px; }
-      .instructor-assignment-due { grid-column: 1; text-align: left; margin-left: 27px; }
-      .instructor-assignment-due { font-size: 13px; }
+      .instructor-assignment-review-content .instructor-assignment-dates { margin-left: 27px; text-align: left; }
+      .instructor-assignment-review-content .instructor-release-suggestion { justify-content: flex-start; }
+      .instructor-assignment-review-content .instructor-assignment-dates .hint { justify-self: start; }
+      .instructor-assignment-review-content .instructor-assignment-dates .hint::after { left: 0; right: auto; }
       #instructor-assignment-modal .modal-content { padding: 24px 20px; }
       .instructor-assignment-resource-fields { grid-template-columns: minmax(0, 1fr) 34px; }
       .instructor-assignment-resource-fields input:first-of-type { grid-column: 1 / -1; }
@@ -258,7 +319,7 @@
     }
     .course-import-field textarea.channel-field { min-height: 96px; resize: vertical; }
     .course-import-field .channel-field::placeholder { color: #a4acb8; opacity: 1; }
-    #course-name-input.course-name-missing { border-color: #c0392b; }
+    .course-import-field .channel-field.course-field-missing { border-color: #c0392b; }
     .course-import-help { margin: 5px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
     #course-code-input { text-transform: uppercase; }
     #course-code-input::placeholder { text-transform: none; }
@@ -308,7 +369,7 @@
     }
     .instructor-assignment-list { margin-top: 0; }
     .instructor-review-intro { margin: 8px 0 8px; }
-    .instructor-new-assignment-review { margin-top: 8px; }
+    .instructor-new-assignment-review { margin-top: 20px; }
     .instructor-assignment-list > .instructor-assignment-row:first-child { padding-top: 6px; }
     #instructor-course-detail .divider:first-child { margin-top: 0; }
     @keyframes instructor-course-panel-in {
@@ -339,7 +400,7 @@
               <div id="instructor-course-workspace">
                 <div class="instructor-course-tabs-header">
                   <div id="instructor-course-tabs" class="instructor-course-tabs" role="tablist" aria-label="Courses"></div>
-                  <button id="instructor-archive-toggle" class="instructor-archive-toggle" type="button" aria-label="Show Archived Courses" title="Show Archived Courses" aria-controls="instructor-course-tabs" aria-pressed="false">
+                  <button id="instructor-archive-toggle" class="instructor-archive-toggle" type="button" aria-label="Show Archived Courses" aria-controls="instructor-course-tabs" aria-pressed="false">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
                   </button>
                   <button id="create-course-icon-btn" class="instructor-create-course-icon" type="button" aria-label="Create Course" data-tooltip="Create Course">
@@ -364,31 +425,59 @@
           Add the details for your course and connect its assignment platforms.
         </p>
         <div class="course-import-field">
-          <label for="course-name-input" class="label">Course Name</label>
+          <label for="course-name-input" class="label">Course Name <span class="required-star" aria-hidden="true">*</span></label>
           <input id="course-name-input" type="text" class="channel-field" placeholder="e.g. CS 61A" maxlength="120" required>
         </div>
         <div class="course-import-field">
-          <label for="course-term-input" class="label">Term <span style="font-weight:400;color:var(--muted);">(Optional)</span></label>
-          <input id="course-term-input" type="text" class="channel-field" placeholder="e.g. Fall 2026" maxlength="80" autocomplete="off">
+          <label for="course-term-input" class="label">Term <span class="required-star" aria-hidden="true">*</span></label>
+          <input id="course-term-input" type="text" class="channel-field" placeholder="e.g. Fall 2026" maxlength="80" autocomplete="off" required>
         </div>
         <div class="course-import-field">
-          <label for="course-code-input" class="label">Course Code</label>
-          <input id="course-code-input" type="text" class="channel-field" placeholder="e.g. CS61A-FA26" maxlength="20" autocomplete="off" spellcheck="false">
+          <label for="course-code-input" class="label">Course Code <span class="required-star" aria-hidden="true">*</span></label>
+          <input id="course-code-input" type="text" class="channel-field" placeholder="e.g. CS61A-FA26" maxlength="20" autocomplete="off" spellcheck="false" required>
           <p id="course-code-help" class="course-import-help" aria-live="polite">Filled in from the course name and term. You can change it; every course needs its own.</p>
+        </div>
+        <div class="course-import-field">
+          <label for="course-time-zone" class="label">Time Zone <span class="required-star" aria-hidden="true">*</span></label>
+          <select id="course-time-zone" class="channel-field" required></select>
+          <p class="course-import-help">Due dates are automatically shown in this time zone. You can change it for a single assignment when you edit it.</p>
         </div>
         <h3 id="course-import-section-title" class="course-import-section-title">Import Assignments</h3>
         <div id="course-website-field" class="course-import-field">
-          <label for="course-website-url" class="label">Course Website URL <span style="font-weight:400;color:var(--muted);">(Optional)</span></label>
+          <label for="course-website-url" class="label">Course Website URL</label>
           <input id="course-website-url" type="url" class="channel-field" placeholder="https://example.edu/course" autocomplete="url">
           <p class="course-import-help">Add a link to your course website.</p>
         </div>
         <div id="gradescope-course-field" class="course-import-field">
-          <label for="gradescope-course-id" class="label">Gradescope Course ID <span style="font-weight:400;color:var(--muted);">(Optional)</span></label>
+          <label for="gradescope-course-id" class="label">Gradescope Course ID</label>
           <input id="gradescope-course-id" type="text" class="channel-field" inputmode="numeric" placeholder="e.g. 1234567" autocomplete="off">
           <p class="course-import-help">Enter the numeric Course ID.</p>
           <label id="gradescope-ta-confirm-field" class="course-import-confirm" for="gradescope-ta-confirm" hidden>
             <input id="gradescope-ta-confirm" type="checkbox">
             <span><strong>Required for Gradescope:</strong> I've added <strong>autoremindberkeley@gmail.com</strong> as a TA in this Gradescope course.</span>
+          </label>
+        </div>
+        <div class="course-import-field">
+          <h3 class="course-import-section-title">Student Reminders</h3>
+          <div class="course-import-confirm course-reminder-card">
+            <label class="course-reminder-choice" for="course-release-reminder">
+              <input id="course-release-reminder" type="checkbox">
+              <span><strong>New Assignment Reminders:</strong> Notify students on each assignment’s release date.</span>
+            </label>
+            <div id="course-release-source-field" class="course-reminder-detail" hidden>
+              <label for="course-release-source" class="label">Release Dates From <span class="required-star" aria-hidden="true">*</span></label>
+              <select id="course-release-source" class="channel-field" required>
+                <option value="" hidden>None Added Yet</option>
+                <option value="website">Course Website</option>
+                <option value="gradescope">Gradescope</option>
+              </select>
+              <p id="course-release-source-help" class="course-import-help" aria-live="polite"></p>
+              <button id="course-release-missing" type="button" class="hint course-import-help" hidden></button>
+            </div>
+          </div>
+          <label class="course-import-confirm" for="course-project-early-reminder">
+            <input id="course-project-early-reminder" type="checkbox">
+            <span><strong>Early Project Reminders:</strong> Let students choose to get project reminders a day earlier than usual.</span>
           </label>
         </div>
         <div id="course-import-progress" class="course-progress" aria-live="polite" hidden></div>
@@ -414,16 +503,30 @@
     <div class="modal-content">
       <h2 id="instructor-assignment-modal-title">Edit Assignment</h2>
       <label class="instructor-assignment-modal-field" for="instructor-assignment-modal-name">
-        Assignment Name
-        <input id="instructor-assignment-modal-name" class="channel-field" type="text" maxlength="200" placeholder="E.g. Homework 1" required>
+        <span>Assignment Name <span class="required-star" aria-hidden="true">*</span></span>
+        <input id="instructor-assignment-modal-name" class="channel-field" type="text" maxlength="200" placeholder="e.g. Homework 1" required>
       </label>
       <label class="instructor-assignment-modal-field" for="instructor-assignment-modal-type">
         Type
         <select id="instructor-assignment-modal-type" class="channel-field"></select>
+        <input id="instructor-assignment-modal-type-name" class="channel-field" type="text" maxlength="30" placeholder="Type Your Own, e.g. Reading Response" aria-label="Your Own Type" hidden>
       </label>
+      <label class="instructor-assignment-modal-field" for="instructor-assignment-modal-release">
+        Release Date
+        <input id="instructor-assignment-modal-release" class="channel-field" type="date">
+      </label>
+      <div id="instructor-assignment-modal-no-release" class="instructor-assignment-modal-note" hidden></div>
       <label class="instructor-assignment-modal-field" for="instructor-assignment-modal-due">
-        Due Date
+        <span>Due Date <span class="required-star" aria-hidden="true">*</span></span>
         <input id="instructor-assignment-modal-due" class="channel-field" type="date" required>
+      </label>
+      <label class="instructor-assignment-modal-field" for="instructor-assignment-modal-time">
+        <span>Due Time <span class="required-star" aria-hidden="true">*</span></span>
+        <input id="instructor-assignment-modal-time" class="channel-field" type="time" value="23:59" required>
+      </label>
+      <label class="instructor-assignment-modal-field" for="instructor-assignment-modal-zone">
+        <span>Time Zone <span class="required-star" aria-hidden="true">*</span></span>
+        <select id="instructor-assignment-modal-zone" class="channel-field" required></select>
       </label>
       <div class="instructor-assignment-modal-resources">
         <strong>Resources</strong>
@@ -509,15 +612,22 @@
         check();
       }
 
-      // "12 students on the Gradescope roster; 8 have AutoRemind accounts and will get reminders."
+      // "12 students on the roster; 8 have AutoRemind accounts and will get reminders."
       function rosterSummary(roster) {
         const n = Number(roster.students) || 0;
-        const onRoster = `${n} student${n === 1 ? '' : 's'} on the Gradescope roster`;
+        if (!n) return 'Gradescope listed no students. It needs at least one assignment and one student.';
+        if (roster.waiting) return `Found ${countOf(n, 'student')} on Gradescope. They join the course once you publish its assignments.`;
+        const onRoster = `${n} student${n === 1 ? '' : 's'} on the roster`;
         if (typeof roster.with_accounts !== 'number') return `${onRoster}.`;
         const m = roster.with_accounts;
         return m === n
           ? `${onRoster}, all with AutoRemind accounts, will get reminders.`
           : `${onRoster}; ${m} ha${m === 1 ? 's an' : 've'} AutoRemind account${m === 1 ? '' : 's'} and will get reminders. Others get reminders once they sign up.`;
+      }
+
+      /** What a Gradescope sync did with the students. */
+      function rosterNote(roster) {
+        return roster ? roster.error || rosterSummary(roster) : '';
       }
 
       async function readApiResponse(response) {
@@ -555,36 +665,168 @@
         return typed ? typed !== website : Boolean(typedYear && !website.endsWith(typedYear));
       }
 
-      // Review sections: an item is "Ready for Review" when it has a due date and nothing flagged it.
+      // Review sections: "Missing Due Dates" lists only items without a due date. The website
+      // reader's doubts about a date (the last two from earlier syncs) aren't pointed out: every
+      // date in "Ready for Review" needs checking, and a note on some would make the rest look
+      // already checked.
+      const DATE_DOUBT = /^(This due date isn’t certain|Worked out from the course website|The assignment’s own page says)/;
       function reviewReasons(assignment) {
-        const reasons = Array.isArray(assignment.review_reasons) ? [...assignment.review_reasons] : [];
+        const reasons = (Array.isArray(assignment.review_reasons) ? assignment.review_reasons : [])
+          .filter(reason => !DATE_DOUBT.test(reason));
         // A merged item whose versions disagree already says why it has no date.
         const explained = reasons.some(reason => reason.startsWith('Versions are due on different days'));
         if (!assignment.due && !explained) reasons.unshift('No due date found. Use Edit to add one before including it.');
         return reasons;
       }
 
-      function isPendingReview(assignment) {
-        return reviewReasons(assignment).length > 0;
+      // Items with a due date start checked, except ones already in the course and the
+      // versions of an item, which would be added twice.
+      function startsChecked(assignment) {
+        return Boolean(assignment.due) && !assignment.is_version &&
+          !reviewReasons(assignment).some(reason => reason.startsWith('Same name as'));
       }
 
+      /** A few words to show, and the full explanation for whoever points at them. */
+      function hint(label, text, className = '') {
+        return `<button type="button" class="hint ${className}" data-hint="${escHtml(text)}" aria-label="${escHtml(`${label}. ${text}`)}">${escHtml(label)}</button>`;
+      }
+
+      const NO_DUE_DATE = 'No due date found';
+
+      // [short label, explanation] of a reason.
+      function reasonHint(reason) {
+        if (reason.startsWith('Versions are due on different days')) {
+          // Versions may be separate deadlines, so any number of them can be added.
+          return reason.includes('Gradescope’s due date is used')
+            ? ['Due Dates Differ · Using Gradescope’s', reason]
+            : ['Due Dates Differ', 'Versions are due on different days. Check every version to add, or use Edit to give this one a due date.'];
+        }
+        if (reason.startsWith('Same name as')) return ['Already in Course', `${reason}.`];
+        return [reason, ''];
+      }
+
+      // One note per row, however many reasons there are. A missing due date shows where the date would be.
       function reviewReasonNote(assignment) {
-        return reviewReasons(assignment)
-          .map(reason => `<span class="instructor-assignment-review-reason">${escHtml(reason)}</span>`)
-          .join('');
+        const hints = reviewReasons(assignment).filter(reason => !reason.startsWith(NO_DUE_DATE)).map(reasonHint);
+        if (!hints.length) return '';
+        const label = hints.map(([short]) => short).join(' · ');
+        const text = hints.map(([, long]) => long).filter(Boolean).join('\n');
+        return text
+          ? hint(label, text, 'instructor-assignment-review-reason')
+          : `<span class="instructor-assignment-review-reason">${escHtml(label)}</span>`;
       }
 
-      function reviewSections(assignments, renderRow, emptyMessage) {
+      const isFromWebsite = assignment => [assignment, ...(assignment.merged_versions || [])].some(({ source }) => source === 'website');
+
+      /** Said under the heading wherever something the AI read on the course website is reviewed. */
+      const aiNotice = (check, warning = 'AI web scraping isn’t always accurate.') => `<p class="instructor-review-notice">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6 21.4 20H2.6Z"/><path d="M12 10v4.6M12 17.4v.01"/></svg>
+          <span>${warning} ${check}</span></p>`;
+
+      /**
+       * Each section warns about the AI in its own words, so the same line isn't there twice.
+       * An empty section warns too: a 0 the AI came up with needs checking as well.
+       */
+      function reviewSections(assignments, renderRow, emptyMessage, checkBefore) {
         if (!assignments.length) return `<p class="instructor-course-meta">${emptyMessage}</p>`;
-        const confident = assignments.filter(assignment => !isPendingReview(assignment));
-        const pending = assignments.filter(isPendingReview);
-        return `<h4 class="instructor-review-section-title">Ready for Review (${confident.length})</h4>
-          <p class="instructor-review-section-note">Found with a due date and selected by default. Please review names and dates before publishing.</p>
-          ${confident.map(renderRow).join('') || '<p class="instructor-review-empty">None.</p>'}
-          <h4 class="instructor-review-section-title">Missing Details (${pending.length})</h4>
-          <p class="instructor-review-section-note">Missing a due date or needs a second look. These aren’t included unless you check them, and a deadline needs a due date before it can be added.</p>
-          ${pending.map(renderRow).join('') || '<p class="instructor-review-empty">None.</p>'}`;
+        const dated = assignments.filter(assignment => assignment.due);
+        const undated = assignments.filter(assignment => !assignment.due);
+        const readByAi = assignments.some(isFromWebsite);
+        const missingNotice = undated.some(isFromWebsite)
+          ? aiNotice('Check the course website, then use Edit to add them.', 'AI may have missed these.')
+          : aiNotice('Check every due date, even when none are missing.');
+        return `<h4 class="instructor-review-section-title">${hint(`Ready for Review (${dated.length})`, 'These all have a due date, so they can be added.')}</h4>
+          ${readByAi ? aiNotice(`Check the details of every assignment before ${checkBefore}.`) : ''}
+          ${dated.map(renderRow).join('') || '<p class="instructor-review-empty">None.</p>'}
+          <h4 class="instructor-review-section-title">${hint(`Missing Due Dates (${undated.length})`, 'These have no due date, so they can’t be added yet. Use Edit to add one.')}</h4>
+          ${readByAi ? missingNotice : ''}
+          ${undated.map(renderRow).join('') || '<p class="instructor-review-empty">None.</p>'}`;
       }
+
+      const countOf = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+
+      /** "3 Resources", which opens the same list as the assignment's name. */
+      function resourceCount(assignment, list = '') {
+        const count = Array.isArray(assignment.resources) ? assignment.resources.length : 0;
+        return count
+          ? `<button type="button" class="instructor-resource-count" data-assignment-resource="${escHtml(assignment.assignment_id)}"${list ? ` data-assignment-resource-list="${list}"` : ''}>${countOf(count, 'Resource')}</button>`
+          : '';
+      }
+
+      // Links a sync found for published assignments. Nothing reaches students until they are
+      // added here. All start checked; what was unchecked or opened survives re-renders.
+      const uncheckedFoundResources = new Set();
+      const openFoundResources = new Set();
+      const foundResourceKey = (assignment, link) => `${assignment.course_id}:${assignment.assignment_id}:${link}`;
+
+      function foundResourcesSection(course) {
+        const assignments = sortInstructorAssignments(course.assignments || [])
+          .filter(assignment => assignment.suggested_resources?.length);
+        if (!assignments.length) return '';
+        const total = assignments.reduce((sum, assignment) => sum + assignment.suggested_resources.length, 0);
+        const rows = assignments.map(assignment => {
+          const id = escHtml(assignment.assignment_id);
+          const found = assignment.suggested_resources;
+          const checked = found.filter(resource => !uncheckedFoundResources.has(foundResourceKey(assignment, resource.link))).length;
+          return `<div class="instructor-found-resources" data-found-assignment="${id}">
+              <div class="instructor-found-resources-head">
+                <input type="checkbox" data-found-all aria-label="Add all resources to ${escHtml(assignment.assignment_name)}" ${checked === found.length ? 'checked' : ''}>
+                <span class="instructor-assignment-name">${escHtml(assignment.assignment_name)}</span>
+                <button type="button" class="instructor-merged-toggle" data-toggle-found aria-expanded="${openFoundResources.has(assignment.assignment_id)}">${countOf(found.length, 'Resource')}</button>
+              </div>
+              <div class="instructor-found-resources-list" ${openFoundResources.has(assignment.assignment_id) ? '' : 'hidden'}>${found.map(resource => `
+                <div class="instructor-resource-item">
+                  <input type="checkbox" data-found-link="${escHtml(resource.link)}" aria-label="Add ${escHtml(resource.resource_name)}" ${uncheckedFoundResources.has(foundResourceKey(assignment, resource.link)) ? '' : 'checked'}>
+                  <span class="instructor-resource-type-tag">${escHtml(resource.resource_type || 'Link')}</span>
+                  <a class="instructor-resource-link" href="${escHtml(resource.link)}" target="_blank" rel="noopener noreferrer">${escHtml(resource.resource_name || resource.link)}</a>
+                </div>`).join('')}</div>
+            </div>`;
+        }).join('');
+        return `<section class="instructor-new-assignment-review" aria-label="New resources to review">
+            <h3>${hint(`New Resources Found (${total})`, 'Links from the course website for assignments you already published. Students get them only once you add them. Unchecked ones are discarded.')}</h3>
+            ${aiNotice('Check every link before adding it.')}
+            ${rows}
+            <div class="instructor-new-assignment-review-actions">
+              <button class="instructor-discard-synced-button" type="button" data-discard-found="${escHtml(course.course_id)}">Discard All</button>
+              <button class="btn btn--primary" type="button" data-add-found="${escHtml(course.course_id)}">Add Selected Resources</button>
+            </div>
+          </section>`;
+      }
+
+      /** An assignment's box shows whether all, some or none of its links are checked. */
+      function showFoundSelection(group) {
+        const boxes = [...group.querySelectorAll('[data-found-link]')];
+        const checked = boxes.filter(box => box.checked).length;
+        const all = group.querySelector('[data-found-all]');
+        all.checked = checked === boxes.length;
+        all.indeterminate = checked > 0 && checked < boxes.length;
+      }
+
+      document.addEventListener('change', event => {
+        const group = event.target.closest?.('[data-found-assignment]');
+        if (!group) return;
+        if (event.target.matches('[data-found-all]')) {
+          group.querySelectorAll('[data-found-link]').forEach(box => { box.checked = event.target.checked; });
+        }
+        const assignment = { course_id: selectedInstructorCourseId, assignment_id: group.dataset.foundAssignment };
+        group.querySelectorAll('[data-found-link]').forEach(box => {
+          const key = foundResourceKey(assignment, box.dataset.foundLink);
+          if (box.checked) uncheckedFoundResources.delete(key);
+          else uncheckedFoundResources.add(key);
+        });
+        showFoundSelection(group);
+      });
+
+      document.addEventListener('click', event => {
+        const toggle = event.target.closest?.('[data-toggle-found]');
+        if (!toggle) return;
+        const group = toggle.closest('[data-found-assignment]');
+        const list = group.querySelector('.instructor-found-resources-list');
+        list.hidden = !list.hidden;
+        toggle.setAttribute('aria-expanded', String(!list.hidden));
+        if (list.hidden) openFoundResources.delete(group.dataset.foundAssignment);
+        else openFoundResources.add(group.dataset.foundAssignment);
+      });
 
       // Merged items expand to list their versions; open state survives re-renders.
       const openMergedItems = new Set();
@@ -617,7 +859,7 @@
         if (!versions.length) return '';
         const id = String(assignment.assignment_id);
         const open = openMergedItems.has(id);
-        return `<button type="button" class="instructor-merged-toggle" data-toggle-merged="${escHtml(id)}" aria-expanded="${open}">Assignment created by merging ${versions.length} version${versions.length === 1 ? '' : 's'}. Select individual versions to also add them as separate assignments.</button>`;
+        return `<button type="button" class="instructor-merged-toggle" data-toggle-merged="${escHtml(id)}" aria-expanded="${open}">${versions.length} Version${versions.length === 1 ? '' : 's'}</button>`;
       }
 
       function mergedVersionRows(assignment, renderRow) {
@@ -642,6 +884,16 @@
       const SOURCE_LABELS = { gradescope: 'Gradescope', website: 'Course Website', instructor: 'Manual Addition' };
       const sourceLabel = source => SOURCE_LABELS[source || 'gradescope'] || String(source);
 
+      /** The page of the course website an item's dates are from, as a link; pointing at it shows the words found there. */
+      function websitePageLink({ due_source: due, release_source: release }) {
+        const { page, url } = due || release;
+        const together = due && release && due.page === release.page && due.text === release.text;
+        const found = (together ? [['Due and Release Date', due]] : [['Due Date', due], ['Release Date', release]])
+          .filter(([, source]) => source)
+          .map(([date, source]) => `${date} (${source.page}): “${source.text}”`).join('\n');
+        return `<a class="hint instructor-date-source" href="${escHtml(url)}" target="_blank" rel="noopener noreferrer" data-hint="${escHtml(found)}" aria-label="${escHtml(`${page}. ${found}`)}">${escHtml(page)}</a>`;
+      }
+
       // Source label; merged items list every source among their versions.
       function assignmentSourceNote(assignment) {
         const versions = Array.isArray(assignment.merged_versions) && assignment.merged_versions.length
@@ -649,21 +901,23 @@
           : [assignment];
         const sources = [...new Set(versions.map(version => version.source || 'gradescope'))]
           .sort((a, b) => Object.keys(SOURCE_LABELS).indexOf(a) - Object.keys(SOURCE_LABELS).indexOf(b));
-        return `<span class="instructor-assignment-source">${sources.map(source => `<span>${escHtml(sourceLabel(source))}</span>`).join('')}</span>`;
+        const read = versions.find(version => version.source === 'website' && (version.due_source || version.release_source));
+        return `<span class="instructor-assignment-source">${sources.map(source => (
+          source === 'website' && read ? websitePageLink(read) : `<span>${escHtml(sourceLabel(source))}</span>`)).join('')}</span>`;
       }
 
-      // Elsewhere (published assignments), the versions are listed for reference.
+      // Older items in review have no version rows, so their versions are only listed.
       function mergedVersionsNote(assignment) {
         const versions = Array.isArray(assignment.merged_versions) ? assignment.merged_versions : [];
         if (!versions.length) return '';
         const id = String(assignment.assignment_id);
         const rows = versions.map(version => {
-          const due = version.due ? formatInstructorDueDate(version.due) : 'No Due Date';
+          const due = version.due ? formatInstructorDueDate(version) : 'No Due Date';
           const source = escHtml(sourceLabel(version.source));
-          return `<li><span>${escHtml(version.assignment_name)}</span><span>${escHtml(due)} · ${source}</span></li>`;
+          return `<li><span>${escHtml(version.assignment_name)}</span> · ${escHtml(due)} · ${source}</li>`;
         }).join('');
         return `<details class="instructor-merged-versions" data-merged-item="${escHtml(id)}" ${openMergedItems.has(id) ? 'open' : ''}>
-            <summary>Assignment created by merging ${versions.length} version${versions.length === 1 ? '' : 's'}</summary>
+            <summary>${versions.length} Version${versions.length === 1 ? '' : 's'}</summary>
             <ul>${rows}</ul>
           </details>`;
       }
@@ -676,9 +930,9 @@
       }, true);
 
       // One item may stand for several Gradescope assignments (for example two language versions).
-      function combinedAssignmentNote(assignment, { listVersions = true } = {}) {
+      function combinedAssignmentNote(assignment) {
         if (Array.isArray(assignment.merged_versions) && assignment.merged_versions.length) {
-          return listVersions ? mergedVersionsNote(assignment) : mergedVersionToggle(assignment);
+          return mergedVersionToggle(assignment);
         }
         // Legacy items: list the names it was combined from.
         const titles = Array.isArray(assignment.combined_titles) ? assignment.combined_titles : [];
@@ -689,12 +943,150 @@
         });
       }
 
-      function formatInstructorDueDate(value) {
-        const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value));
-        const due = dateOnly
-          ? new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]))
-          : new Date(value);
-        return due.toLocaleDateString('en-US', { dateStyle: 'medium' });
+      // Dates are kept and shown in the course's time zone, or the assignment's own when
+      // it has one. The zone is named next to a time unless everything is in Pacific.
+      const courseZone = () =>
+        instructorCourses.find(item => item.course_id === selectedInstructorCourseId)?.timezone || DueDates.BERKELEY;
+      const zoneOf = assignment => {
+        const savedIn = assignment?.timezone || courseZone();
+        const named = [savedIn, courseZone()].some(zone => zone !== DueDates.BERKELEY);
+        return { zone: named ? savedIn : undefined, savedIn };
+      };
+      const formatInstructorDueDate = assignment => DueDates.format(assignment.due, zoneOf(assignment));
+
+      // A release date the website reader isn't certain of. Publishing a reviewed item uses
+      // it; on an item that is already published, nothing does until "Use".
+      function releaseSuggestion(assignment, list) {
+        const { date, text } = assignment.release_suggestion || {};
+        if (!date) return '';
+        const id = escHtml(assignment.assignment_id);
+        const day = escHtml(DueDates.format(date, { ...zoneOf(assignment), dayOnly: true }));
+        const button = (accept, label) => `<button type="button" data-release-suggestion="${id}" data-suggestion-list="${list}" data-accept="${accept}" aria-label="${label} ${day} as the release date of ${escHtml(assignment.assignment_name)}">${label}</button>`;
+        const published = list === 'assignments';
+        const next = published ? 'Not used until you choose Use.' : 'Used when you add this assignment. Use Edit to change or remove it.';
+        return `${hint(`Suggested Release: ${DueDates.format(date, { ...zoneOf(assignment), dayOnly: true })}`, `Suggested by AI from the course website: “${text}”\n${next}`, 'instructor-assignment-release')}
+            ${published ? `<span class="instructor-release-suggestion">${button(true, 'Use')}${button(false, 'Dismiss')}</span>` : ''}`;
+      }
+
+      async function answerReleaseSuggestion(button, auth) {
+        const course = instructorCourses.find(item => item.course_id === selectedInstructorCourseId);
+        const { releaseSuggestion: id, suggestionList: list, accept } = button.dataset;
+        const item = (course?.[list] || []).find(entry => String(entry.assignment_id) === id);
+        if (!item?.release_suggestion) return;
+        const dates = button.closest('.instructor-assignment-dates');
+        const buttons = dates.querySelectorAll('[data-release-suggestion]');
+        buttons.forEach(element => { element.disabled = true; });
+        try {
+          const token = await auth.getToken();
+          const response = await fetch('/api/instructor/courses', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+            body: JSON.stringify({
+              action: 'answer_release_suggestion',
+              course_id: course.course_id,
+              assignment_id: id,
+              release: item.release_suggestion.date,
+              accept: accept === 'true',
+              in_review: list !== 'assignments',
+            }),
+          });
+          await readApiResponse(response);
+          if (accept === 'true') item.release = item.release_suggestion.date;
+          delete item.release_suggestion;
+          // Only this row's dates change, so boxes already checked stay as they are.
+          dates.outerHTML = assignmentDates(item, list);
+        } catch (error) {
+          buttons.forEach(element => { element.disabled = false; });
+          showMessage(error.message || 'Could not save the release date.', 'Release date not saved');
+        }
+      }
+
+      const announcesReleases = () =>
+        instructorCourses.find(item => item.course_id === selectedInstructorCourseId)?.release_reminder === true;
+
+      // A missing release date is always said, with what it means for this assignment.
+      function noReleaseNote(assignment) {
+        const meaning = ['quiz', 'midterm', 'postterm', 'exam'].includes(assignment.category)
+          ? 'Exams and quizzes usually don’t have one.'
+          : announcesReleases() ? DueDates.NO_RELEASE_DATE : 'New Assignment Reminders are off for this course, so students aren’t affected.';
+        return hint('No Release Date', `${meaning} Use Edit to add a release date.`, 'instructor-assignment-release');
+      }
+
+      function assignmentDates(assignment, list) {
+        const release = assignment.release && DueDates.format(assignment.release, { ...zoneOf(assignment), dayOnly: true });
+        const undated = list !== 'assignments' && reviewReasons(assignment).find(reason => reason.startsWith(NO_DUE_DATE));
+        const due = assignment.due ? formatInstructorDueDate(assignment) : 'No Due Date';
+        return `<span class="instructor-assignment-dates">
+            ${undated ? hint(due, undated, 'instructor-assignment-due') : `<span class="instructor-assignment-due">${escHtml(due)}</span>`}
+            ${release ? `<span class="instructor-assignment-release">Release Date: ${escHtml(release)}</span>` : releaseSuggestion(assignment, list) || noReleaseNote(assignment)}
+          </span>`;
+      }
+
+      // A type an instructor typed in is saved as "custom:Reading Response".
+      const customTypeValue = name => (name.trim() ? `custom:${name.trim()}` : '');
+
+      // The shared types, then the ones typed in for this course, then Other.
+      function courseAssignmentTypes() {
+        const course = instructorCourses.find(item => item.course_id === selectedInstructorCourseId);
+        const items = ['assignments', 'pending_assignments', 'new_assignments'].flatMap(list => course?.[list] || []);
+        const typed = new Map(items.flatMap(item => [item, ...(item.merged_versions || [])])
+          .map(item => String(item.category || '')).filter(category => category.startsWith('custom:'))
+          .map(id => [id, { id, name: id.slice('custom:'.length) }]));
+        const own = [...typed.values()].sort((a, b) => a.name.localeCompare(b.name));
+        const other = assignmentTypes.filter(type => type.id === 'other');
+        return [...assignmentTypes.filter(type => type.id !== 'other'), ...own, ...other];
+      }
+
+      const typeOptions = selected => courseAssignmentTypes().map(type =>
+        `<option value="${escHtml(type.id)}" ${type.id === selected ? 'selected' : ''}>${escHtml(type.name)}</option>`).join('');
+
+      // The type of an assignment in review, as a menu that saves when changed. Other
+      // has a field beside it for a type of the instructor's own.
+      function assignmentTypeMenu(assignment, list) {
+        return `<select class="instructor-assignment-type" data-assignment-type="${escHtml(assignment.assignment_id)}" data-type-list="${list}" aria-label="Type of ${escHtml(assignment.assignment_name)}">${typeOptions(assignment.category)}</select>`
+          + `<input class="instructor-assignment-type-name" type="text" maxlength="30" placeholder="Type Your Own" data-type-name aria-label="Your own type for ${escHtml(assignment.assignment_name)}" ${assignment.category === 'other' ? '' : 'hidden'}>`;
+      }
+
+      async function saveAssignmentType(menu, auth, category = menu.value) {
+        const course = instructorCourses.find(item => item.course_id === selectedInstructorCourseId);
+        const list = course?.[menu.dataset.typeList] || [];
+        // A version of a merged item ("<id>#v<n>") is kept inside that item.
+        const version = /^(.+)#v(\d+)$/.exec(menu.dataset.assignmentType);
+        const parent = list.find(item => String(item.assignment_id) === (version ? version[1] : menu.dataset.assignmentType));
+        const item = version ? parent?.merged_versions?.[Number(version[2])] : parent;
+        if (!item) return;
+        const nameField = menu.nextElementSibling;
+        menu.disabled = nameField.disabled = true;
+        let saved = false;
+        try {
+          const token = await auth.getToken();
+          const response = await fetch('/api/instructor/courses', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+            body: JSON.stringify({
+              action: 'update_assignment_type',
+              course_id: course.course_id,
+              assignment_id: menu.dataset.assignmentType,
+              category,
+              in_review: true,
+            }),
+          });
+          const data = await readApiResponse(response);
+          item.category = data.category || category; // "Quizzes" typed in is saved as Quiz
+          saved = true;
+          // Every menu offers a new type, and stops offering one no longer used.
+          document.querySelectorAll('[data-assignment-type]').forEach(other => {
+            other.innerHTML = typeOptions(other === menu ? item.category : other.value);
+          });
+        } catch (error) {
+          menu.value = item.category || 'other';
+          showMessage(error.message || 'Could not change the type.', 'Type not saved');
+        } finally {
+          menu.disabled = nameField.disabled = false;
+          nameField.hidden = menu.value !== 'other';
+          if (saved) nameField.value = '';
+          if (saved && category === 'other') nameField.focus();
+        }
       }
 
       function sortInstructorAssignments(assignments) {
@@ -703,7 +1095,7 @@
             ? (b.due ? 1 : 0)
             : !b.due
               ? -1
-              : new Date(a.due) - new Date(b.due);
+              : DueDates.moment(a.due, zoneOf(a).savedIn) - DueDates.moment(b.due, zoneOf(b).savedIn);
           return dueOrder || String(a.assignment_name || '').localeCompare(
             String(b.assignment_name || ''),
             undefined,
@@ -720,8 +1112,10 @@
       const COURSE_CODE_HELP = 'Filled in from the course name and term. You can change it; every course needs its own.';
       let courseCodeEdited = false; // stop filling it from the name once the instructor types one
       let courseCodeTimer = null;
+      let courseCodeRefresh = null; // the check that is running
       let courseCodeCheck = 0; // only the latest check's answer is shown
       let courseCodeTaken = false;
+      let freeCourseCode = ''; // the one to use instead of a taken one
 
       function setCourseCodeHelp(text, state = '') {
         courseCodeHelp.textContent = text;
@@ -732,9 +1126,13 @@
       // Asks the server for a suggestion (from the name) or whether the typed code is free.
       async function refreshCourseCode() {
         if (editingCourseId) return;
+        clearTimeout(courseCodeTimer);
+        courseCodeTimer = null;
         const check = ++courseCodeCheck;
         const typed = courseCodeEdited ? courseCodeInput.value.trim() : '';
-        if (!typed && !courseNameInput.value.trim()) {
+        const term = courseTermInput.value.trim();
+        freeCourseCode = '';
+        if (!typed && !(courseNameInput.value.trim() && term)) {
           courseCodeInput.value = '';
           courseCodeTaken = false;
           setCourseCodeHelp(COURSE_CODE_HELP);
@@ -746,13 +1144,14 @@
             method: 'PUT',
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
             body: JSON.stringify(typed
-              ? { action: 'course_code_status', course_code: typed }
-              : { action: 'course_code_status', course_name: courseNameInput.value.trim(), term: courseTermInput.value.trim() }),
+              ? { action: 'course_code_status', course_code: typed, term }
+              : { action: 'course_code_status', course_name: courseNameInput.value.trim(), term }),
           });
           const data = await readApiResponse(response);
           if (check !== courseCodeCheck || editingCourseId) return;
           if (!typed) {
             courseCodeInput.value = data.suggested || '';
+            if (courseCodeInput.value) clearMissingField(courseCodeInput);
             courseCodeTaken = false;
             setCourseCodeHelp(COURSE_CODE_HELP);
           } else if (data.available) {
@@ -760,7 +1159,9 @@
             setCourseCodeHelp(`${data.course_code} is available.`, 'ok');
           } else {
             courseCodeTaken = true;
-            setCourseCodeHelp(data.error || 'That course code can’t be used.', 'taken');
+            freeCourseCode = data.suggested || '';
+            if (freeCourseCode) setCourseCodeHelp(`${data.course_code} is already used. ${freeCourseCode} is free.`);
+            else setCourseCodeHelp(data.error || 'That course code can’t be used.', 'taken');
           }
         } catch (error) {
           console.error('Course code check failed:', error);
@@ -772,13 +1173,36 @@
 
       function scheduleCourseCodeRefresh() {
         clearTimeout(courseCodeTimer);
-        courseCodeTimer = setTimeout(refreshCourseCode, 350);
+        courseCodeTimer = setTimeout(startCourseCodeRefresh, 350);
+      }
+
+      function startCourseCodeRefresh() {
+        const refresh = refreshCourseCode().finally(() => {
+          if (courseCodeRefresh === refresh) courseCodeRefresh = null;
+        });
+        courseCodeRefresh = refresh;
+      }
+
+      const courseCodeUnsettled = () => Boolean(courseCodeTimer || courseCodeRefresh || (courseCodeTaken && freeCourseCode));
+
+      // Finishes any check that is waiting or running, and swaps a taken code for the free one like it.
+      // Not while the instructor is still typing: "CS61C" is taken on the way to "CS61C-FA26".
+      async function settleCourseCode() {
+        if (courseCodeTimer) startCourseCodeRefresh();
+        await courseCodeRefresh;
+        if (editingCourseId || !courseCodeTaken || !freeCourseCode) return;
+        const taken = courseCodeInput.value.trim().toUpperCase();
+        courseCodeInput.value = freeCourseCode;
+        courseCodeTaken = false;
+        setCourseCodeHelp(`${taken} is already used, so this course gets ${freeCourseCode}.`, 'ok');
+        freeCourseCode = '';
       }
 
       courseCodeInput.addEventListener('input', () => {
         courseCodeEdited = Boolean(courseCodeInput.value.trim());
         scheduleCourseCodeRefresh();
       });
+      courseCodeInput.addEventListener('change', settleCourseCode);
       courseNameInput.addEventListener('input', () => {
         if (!courseCodeEdited) scheduleCourseCodeRefresh();
       });
@@ -787,10 +1211,12 @@
       });
       const gradescopeCourseInput = document.getElementById('gradescope-course-id');
       const courseWebsiteInput = document.getElementById('course-website-url');
+      const openReleaseSource = DueDates.releaseSourceMenu();
       const courseImportStatus = document.getElementById('gradescope-import-status');
       const courseImportProgress = CourseProgress.panel(document.getElementById('course-import-progress'));
       const gradescopeTaConfirm = document.getElementById('gradescope-ta-confirm');
       const gradescopeTaConfirmField = document.getElementById('gradescope-ta-confirm-field');
+      let canCreateCourses = true;
       const createCourseIconButton = document.getElementById('create-course-icon-btn');
       let courseModalOpener = null;
       const submitCourseImportButton = document.getElementById('submit-course-import-btn');
@@ -847,7 +1273,7 @@
         const content = document.getElementById('instructor-resource-content');
         title.textContent = assignment.assignment_name || 'Assignment';
         due.textContent = assignment.due
-          ? `Due ${formatInstructorDueDate(assignment.due)}`
+          ? `Due ${formatInstructorDueDate(assignment)}`
           : '';
         const resources = Array.isArray(assignment.resources) ? assignment.resources : [];
         content.innerHTML = resources.length
@@ -864,6 +1290,14 @@
         instructorResourceModal.classList.remove('active');
       }
 
+      // Under an empty Release Date, in courses that announce new assignments.
+      function showNoReleaseNote() {
+        const note = document.getElementById('instructor-assignment-modal-no-release');
+        note.innerHTML = hint('If Blank: No New Assignment Reminder', DueDates.NO_RELEASE_DATE);
+        note.hidden = !announcesReleases() || Boolean(document.getElementById('instructor-assignment-modal-release').value);
+      }
+      document.getElementById('instructor-assignment-modal-release').addEventListener('input', showNoReleaseNote);
+
       function openInstructorAssignmentModal(assignment = null, isSyncedReview = false) {
         editingAssignment = assignment;
         editingSyncedAssignment = isSyncedReview;
@@ -873,12 +1307,20 @@
         nameInput.classList.remove('assignment-name-missing');
         nameInput.removeAttribute('aria-invalid');
         const typeSelect = document.getElementById('instructor-assignment-modal-type');
-        typeSelect.innerHTML = '<option value="">Decide from the name</option>' + assignmentTypes
-          .map(type => `<option value="${escHtml(type.id)}">${escHtml(type.name)}</option>`).join('');
+        typeSelect.innerHTML = '<option value="">Decide From the Name</option>' + typeOptions(assignment?.category);
         typeSelect.value = assignment?.category || '';
-        document.getElementById('instructor-assignment-modal-due').value = assignment?.due
-          ? String(assignment.due).slice(0, 10)
-          : '';
+        const typeName = document.getElementById('instructor-assignment-modal-type-name');
+        typeName.value = '';
+        typeName.hidden = typeSelect.value !== 'other';
+        const due = DueDates.parts(assignment?.due, zoneOf(assignment));
+        const releaseInput = document.getElementById('instructor-assignment-modal-release');
+        // A suggested date starts filled in, so it can be changed or cleared like any other.
+        releaseInput.value = DueDates.parts(assignment?.release || assignment?.release_suggestion?.date, zoneOf(assignment))?.day || '';
+        releaseInput.dataset.saved = releaseInput.value;
+        showNoReleaseNote();
+        DueDates.fillZoneMenu(document.getElementById('instructor-assignment-modal-zone'), zoneOf(assignment).savedIn);
+        document.getElementById('instructor-assignment-modal-due').value = due?.day || '';
+        document.getElementById('instructor-assignment-modal-time').value = due?.time || '23:59';
         document.getElementById('instructor-assignment-modal-status').textContent = '';
         document.getElementById('instructor-assignment-modal-save').textContent = assignment ? 'Save Changes' : 'Create New Assignment';
         const resourceFields = document.getElementById('instructor-assignment-modal-resource-fields');
@@ -909,6 +1351,11 @@
         editingSyncedAssignment = false;
       }
 
+      function clearMissingField(input) {
+        input.classList.remove('course-field-missing');
+        input.removeAttribute('aria-invalid');
+      }
+
       function setCourseModalMode(course = null) {
         editingCourseId = course?.course_id || null;
         // Remember the saved sources so the form can say which ones will re-sync.
@@ -920,10 +1367,11 @@
         document.getElementById('course-import-section-title').style.display = '';
         document.getElementById('course-import-section-title').textContent = course ? 'Course Sources' : 'Import Assignments';
         courseNameInput.value = course?.course_name || '';
-        courseNameInput.classList.remove('course-name-missing');
-        courseNameInput.removeAttribute('aria-invalid');
+        [courseNameInput, courseTermInput, courseCodeInput].forEach(clearMissingField);
         courseTermInput.value = course?.term || '';
         clearTimeout(courseCodeTimer);
+        courseCodeTimer = null;
+        freeCourseCode = '';
         courseCodeCheck += 1;
         courseCodeEdited = false;
         courseCodeTaken = false;
@@ -938,6 +1386,11 @@
         gradescopeTaConfirmField.hidden = !course?.gradescope_course_id;
         gradescopeTaConfirmField.classList.remove('course-import-confirm-missing');
         courseWebsiteInput.value = course?.course_website_url || '';
+        // Both are off until the instructor turns them on.
+        DueDates.fillZoneMenu(document.getElementById('course-time-zone'), course?.timezone);
+        document.getElementById('course-release-reminder').checked = course?.release_reminder === true;
+        document.getElementById('course-project-early-reminder').checked = course?.project_early_reminder === true;
+        openReleaseSource(course);
         document.getElementById('gradescope-course-field').style.display = '';
         document.getElementById('course-website-field').style.display = '';
         submitCourseImportButton.textContent = course ? 'Save Changes' : 'Create New Course';
@@ -978,46 +1431,50 @@
 
         const archiveAction = course.archived ? 'unarchive' : 'archive';
         const archiveLabel = course.archived ? 'Restore' : 'Archive';
+        // Instructors, the creator or added, can do everything here, TAs everything but archive or delete the course.
         const courseToolbar = `<div class="instructor-course-toolbar" role="toolbar" aria-label="Course actions">
-          <button type="button" class="instructor-course-toolbar-button" data-open-assignment-editor data-tooltip="Create Assignment" title="Create Assignment" aria-label="Create Assignment">
+          ${course.my_role === 'ta' ? '<span class="instructor-course-role">TA</span>' : ''}
+          <button type="button" class="instructor-course-toolbar-button" data-open-assignment-editor data-tooltip="Create Assignment" aria-label="Create Assignment">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
           </button>
-          <button type="button" class="instructor-course-toolbar-button" data-open-course-sync="${escHtml(course.course_id)}" data-tooltip="Sync Course" title="Sync Course" aria-label="Sync Course">
+          <button type="button" class="instructor-course-toolbar-button" data-open-course-sync="${escHtml(course.course_id)}" data-tooltip="Sync Course" aria-label="Sync Course">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8.1 8.1 0 0 0-15.5-2"/><path d="M4 4v5h5"/><path d="M4 13a8.1 8.1 0 0 0 15.5 2"/><path d="M20 20v-5h-5"/></svg>
           </button>
-          <button type="button" class="instructor-course-toolbar-button" data-edit-course="${escHtml(course.course_id)}" data-tooltip="Edit Course" title="Edit Course" aria-label="Edit Course">
+          <button type="button" class="instructor-course-toolbar-button" data-open-course-people="${escHtml(course.course_id)}" data-tooltip="People" aria-label="People">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.8a3.5 3.5 0 0 1 0 6.4"/><path d="M18 14.2a6.5 6.5 0 0 1 3.5 5.8"/></svg>
+          </button>
+          <button type="button" class="instructor-course-toolbar-button" data-open-course-announcement="${escHtml(course.course_id)}" data-tooltip="Announcement" aria-label="Announcement">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(24 1) scale(-1 1) rotate(-12 12 12)"><path d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M8 6v8"/><path d="M6 14v4.5a2 2 0 0 0 4 0V14"/></g></svg>
+          </button>
+          <button type="button" class="instructor-course-toolbar-button" data-edit-course="${escHtml(course.course_id)}" data-tooltip="Edit Course" aria-label="Edit Course">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg>
           </button>
-          <button type="button" class="instructor-course-toolbar-button" data-course-archive-action="${archiveAction}" data-course-id="${escHtml(course.course_id)}" data-tooltip="${archiveLabel} Course" title="${archiveLabel} Course" aria-label="${archiveLabel} Course">
+          ${course.my_role !== 'ta' ? `<button type="button" class="instructor-course-toolbar-button" data-course-archive-action="${archiveAction}" data-course-id="${escHtml(course.course_id)}" data-tooltip="${archiveLabel} Course" aria-label="${archiveLabel} Course">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v4H3z"/><path d="M5 8v12h14V8M10 12h4"/></svg>
           </button>
-          <button type="button" class="instructor-course-toolbar-button" data-delete-course="${escHtml(course.course_id)}" data-course-name="${escHtml(course.course_name)}" data-tooltip="Delete Course" title="Delete Course" aria-label="Delete Course">
+          <button type="button" class="instructor-course-toolbar-button" data-delete-course="${escHtml(course.course_id)}" data-course-name="${escHtml(course.course_name)}" data-tooltip="Delete Course" aria-label="Delete Course">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v5M14 11v5"/></svg>
-          </button>
+          </button>` : ''}
         </div>`;
 
         let content;
         if (course.status === 'pending_review') {
           const pendingAssignments = sortInstructorAssignments(course.pending_assignments || []);
           const renderReviewRow = assignment => {
-            const due = assignment.due ? formatInstructorDueDate(assignment.due) : 'No Due Date';
-            const pending = isPendingReview(assignment);
-            // Undated items can't be included; flagged items and versions start unchecked.
             const isSelected = Boolean(assignment.due) &&
               (reviewAssignmentSelections.get(`${course.course_id}:${assignment.assignment_id}`) ??
-                (!pending && !assignment.is_version));
+                startsChecked(assignment));
             return `<div class="instructor-assignment-row instructor-assignment-row-review">
               <div class="instructor-assignment-review-content">
                 <div class="instructor-assignment-review-name">
                   <input type="checkbox" aria-label="Include ${escHtml(assignment.assignment_name)}" data-review-assignment="${escHtml(assignment.assignment_id)}" ${isSelected ? 'checked' : ''} ${assignment.due ? '' : 'disabled'}>
                   <span class="instructor-assignment-name">
                     <button type="button" class="instructor-assignment-resource-trigger" data-assignment-resource="${escHtml(assignment.assignment_id)}">${escHtml(assignment.assignment_name)}</button>
-                    ${assignmentSourceNote(assignment)}
-                    ${reviewReasonNote(assignment)}
-                    ${combinedAssignmentNote(assignment, { listVersions: false })}
+                    <span class="instructor-assignment-tags">${assignmentTypeMenu(assignment, 'pending_assignments')}${assignmentSourceNote(assignment)}</span>
+                    <span class="instructor-assignment-notes">${resourceCount(assignment)}${reviewReasonNote(assignment)}${combinedAssignmentNote(assignment)}</span>
                   </span>
                 </div>
-                <span class="instructor-assignment-due">${escHtml(due)}</span>
+                ${assignmentDates(assignment, 'pending_assignments')}
               </div>
               <div class="instructor-course-menu instructor-assignment-menu">
                 <button type="button" class="instructor-course-menu-toggle" aria-label="Actions for ${escHtml(assignment.assignment_name)}" aria-haspopup="menu" aria-expanded="false">⋮</button>
@@ -1031,9 +1488,7 @@
           const assignments = pendingAssignments.length;
           // Boxed like the "New Assignments Found" review shown after later syncs.
           content = `<section class="instructor-new-assignment-review" aria-label="Assignments to review">
-              <h3>Assignments Found</h3>
-              <p class="instructor-course-meta">Review the assignments and choose which ones to add to your course.</p>
-              ${reviewSections(pendingAssignments, renderReviewRow, 'No assignments were found to review.')}
+              ${reviewSections(pendingAssignments, renderReviewRow, 'No assignments were found to review.', 'publishing')}
               <div class="instructor-review-footer">
                 <div class="instructor-new-assignment-review-actions">
                   ${assignments
@@ -1045,13 +1500,12 @@
             </section>`;
         } else {
           const assignments = sortInstructorAssignments(course.assignments || []).map(assignment => {
-            const due = assignment.due ? formatInstructorDueDate(assignment.due) : 'No Due Date';
             return `<div class="instructor-assignment-row">
               <span class="instructor-assignment-name">
                 <button type="button" class="instructor-assignment-resource-trigger" data-assignment-resource="${escHtml(assignment.assignment_id)}">${escHtml(assignment.assignment_name)}</button>
-                ${combinedAssignmentNote(assignment)}
+                ${resourceCount(assignment)}
               </span>
-              <span class="instructor-assignment-due">${escHtml(due)}</span>
+              ${assignmentDates(assignment, 'assignments')}
               <div class="instructor-course-menu instructor-assignment-menu">
                 <button type="button" class="instructor-course-menu-toggle" aria-label="Actions for ${escHtml(assignment.assignment_name)}" aria-haspopup="menu" aria-expanded="false">⋮</button>
                 <div class="instructor-course-menu-items" role="menu">
@@ -1063,15 +1517,14 @@
           }).join('');
           const newAssignmentsToReview = sortInstructorAssignments(course.new_assignments || []);
           const renderSyncedRow = assignment => {
-            const due = assignment.due ? formatInstructorDueDate(assignment.due) : 'No Due Date';
-            const checked = Boolean(assignment.due) && !isPendingReview(assignment) && !assignment.is_version;
+            const checked = startsChecked(assignment);
             return `<div class="instructor-assignment-row instructor-assignment-row-review">
               <div class="instructor-assignment-review-content">
                 <div class="instructor-assignment-review-name">
                   <input type="checkbox" aria-label="Add ${escHtml(assignment.assignment_name)}" data-synced-assignment="${escHtml(assignment.assignment_id)}" ${checked ? 'checked' : ''} ${assignment.due ? '' : 'disabled'}>
-                  <span class="instructor-assignment-name"><button type="button" class="instructor-assignment-resource-trigger" data-assignment-resource="${escHtml(assignment.assignment_id)}" data-assignment-resource-list="new">${escHtml(assignment.assignment_name)}</button>${assignmentSourceNote(assignment)}${reviewReasonNote(assignment)}${combinedAssignmentNote(assignment, { listVersions: false })}</span>
+                  <span class="instructor-assignment-name"><button type="button" class="instructor-assignment-resource-trigger" data-assignment-resource="${escHtml(assignment.assignment_id)}" data-assignment-resource-list="new">${escHtml(assignment.assignment_name)}</button><span class="instructor-assignment-tags">${assignmentTypeMenu(assignment, 'new_assignments')}${assignmentSourceNote(assignment)}</span><span class="instructor-assignment-notes">${resourceCount(assignment, 'new')}${reviewReasonNote(assignment)}${combinedAssignmentNote(assignment)}</span></span>
                 </div>
-                <span class="instructor-assignment-due">${escHtml(due)}</span>
+                ${assignmentDates(assignment, 'new_assignments')}
               </div>
               <div class="instructor-course-menu instructor-assignment-menu">
                 <button type="button" class="instructor-course-menu-toggle" aria-label="Actions for ${escHtml(assignment.assignment_name)}" aria-haspopup="menu" aria-expanded="false">⋮</button>
@@ -1082,12 +1535,12 @@
             </div>${mergedVersionRows(assignment, renderSyncedRow)}`;
           };
           const newlyFound = newAssignmentsToReview.length
-            ? reviewSections(newAssignmentsToReview, renderSyncedRow, '')
+            ? reviewSections(newAssignmentsToReview, renderSyncedRow, '', 'adding it')
             : '';
           const reviewSection = newlyFound
             ? `<section class="instructor-new-assignment-review" aria-label="New assignments to review">
                 <h3>New Assignments Found</h3>
-                <p class="instructor-course-meta">Choose which newly synced assignments to add. Unchecked assignments will be discarded.</p>
+                <p class="instructor-course-meta">Unchecked assignments will be discarded.</p>
                 ${newlyFound}
                 <div class="instructor-new-assignment-review-actions">
                   <button class="instructor-discard-synced-button" type="button" data-discard-synced="${escHtml(course.course_id)}">Discard All</button>
@@ -1095,7 +1548,7 @@
                 </div>
               </section>`
             : '';
-          content = `${reviewSection}${assignments
+          content = `${reviewSection}${foundResourcesSection(course)}${assignments
               ? `<div class="instructor-course-assignments instructor-assignment-list">${assignments}</div>`
               : '<p class="instructor-course-meta">No assignments found for this course.</p>'}`;
         }
@@ -1112,8 +1565,11 @@
             ? `Last Synced ${escHtml(new Date(course.course_website_synced_at).toLocaleString())}`
             : 'Not Synced Yet';
           syncStatus.push(`<p>Course Website (<a href="${escHtml(course.course_website_url)}" target="_blank" rel="noopener noreferrer">${escHtml(course.course_website_url)}</a>) · ${lastSynced}</p>`);
+          if (course.website_resources_finished === false) {
+            syncStatus.push(`<p class="instructor-term-mismatch">${hint('Some Resources Not Found Yet', 'The last sync stopped before it found every resource. Sync the course website again later to get the rest.')}</p>`);
+          }
           if (termsDisagree(course.course_website_term, course.term)) {
-            syncStatus.push(`<p class="instructor-term-mismatch">This website is for ${escHtml(course.course_website_term)}, but the course term is “${escHtml(course.term)}”. Dates were read as ${escHtml(course.course_website_term)}. Edit the course if its term is wrong.</p>`);
+            syncStatus.push(`<p class="instructor-term-mismatch">${hint(`Website Is for ${course.course_website_term}`, `The course term is “${course.term}”, but dates were read as ${course.course_website_term}. Edit the course if its term is wrong.`)}</p>`);
           }
         }
         if (!syncStatus.length) syncStatus.push('<p>No external course sources linked.</p>');
@@ -1121,6 +1577,7 @@
           <div class="divider"><span class="pill">Assignments</span></div>
           ${content}
           <div class="instructor-course-sync-status"><strong>Sync Status</strong>${syncStatus.join('')}</div>`;
+        detail.querySelectorAll('[data-found-assignment]').forEach(showFoundSelection);
         detail.style.display = 'block';
       }
 
@@ -1226,6 +1683,7 @@
           }
           await loadInstructorCourses(auth, courseId);
           const foundNewAssignments = data.course.new_assignment_count > 0;
+          const foundResources = data.course.found_resource_count || 0;
           const sourceTitle = syncsGradescope && syncsWebsite
             ? 'Gradescope and Course Website Synced'
             : syncsWebsite ? 'Course Website Synced' : 'Gradescope Synced';
@@ -1240,7 +1698,8 @@
             (foundNewAssignments
               ? `${summary}Found ${data.course.new_assignment_count} new assignment${data.course.new_assignment_count === 1 ? '' : 's'}. Review them below.`
               : `${summary}No new assignments were found.`)
-              + (data.roster?.error ? ` ${data.roster.error}` : ''),
+              + (foundResources ? ` ${countOf(foundResources, 'new resource')} for published assignments ${foundResources === 1 ? 'is' : 'are'} ready to review.` : '')
+              + (syncsGradescope ? ` ${rosterNote(data.roster)}` : ''),
             sourceTitle,
           );
         } catch (error) {
@@ -1272,7 +1731,19 @@
         });
       }
 
+      /** Keeps the window open with a spinner while the confirmed action runs; pass nothing when done. */
+      function setCourseConfirmationBusy(label = '') {
+        const submit = document.getElementById('instructor-course-confirm-submit');
+        document.getElementById('instructor-course-confirm-modal').classList.toggle('active', Boolean(label));
+        document.getElementById('instructor-course-confirm-cancel').disabled = Boolean(label);
+        submit.disabled = Boolean(label);
+        submit.classList.toggle('is-busy', Boolean(label));
+        if (label) submit.textContent = label;
+      }
+
       function finishInstructorCourseConfirmation(confirmed) {
+        // Nothing to answer while the action is running.
+        if (document.getElementById('instructor-course-confirm-submit').disabled) return;
         const modal = document.getElementById('instructor-course-confirm-modal');
         modal.classList.remove('active');
         if (resolveCourseConfirmation) {
@@ -1305,7 +1776,7 @@
             !selectedCourse
         );
         empty.style.display = activeCourses.length ? 'none' : 'block';
-        empty.textContent = 'No current courses found. Create a course to get started.';
+        empty.textContent = `No current courses found.${canCreateCourses ? ' Create a course to get started.' : ''}`;
         empty.style.color = 'var(--muted)';
         const renderCourseRows = courses => courses.map(course => {
           const displayName = course.term ? `${course.course_name} (${course.term})` : course.course_name;
@@ -1325,7 +1796,6 @@
         archiveToggle.style.display = archivedCourses.length ? 'flex' : 'none';
         const archiveToggleLabel = showArchivedCourses ? 'Hide Archived Courses' : 'Show Archived Courses';
         archiveToggle.setAttribute('aria-label', archiveToggleLabel);
-        archiveToggle.title = archiveToggleLabel;
         archiveToggle.dataset.tooltip = archiveToggleLabel;
         archiveToggle.querySelector('svg').innerHTML = showArchivedCourses
           ? '<path d="m3 3 18 18"/><path d="M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 5.2A10.7 10.7 0 0 1 12 5c6.4 0 10 7 10 7a15.7 15.7 0 0 1-4 4.8"/><path d="M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7c1 0 2-.2 2.9-.5"/>'
@@ -1342,6 +1812,8 @@
         const data = await readApiResponse(response);
 
         instructorCourses = data.courses || [];
+        canCreateCourses = data.can_create_courses !== false;
+        createCourseIconButton.style.display = canCreateCourses ? '' : 'none';
         assignmentTypes = Array.isArray(data.assignment_types) ? data.assignment_types : [];
         const preferredCourse = instructorCourses.find(course => course.course_id === preferredCourseId);
         selectedInstructorCourseId = preferredCourse && (
@@ -1410,7 +1882,7 @@
             const destination = new URL(window.location.href);
             destination.searchParams.delete('create');
             window.history.replaceState(null, '', destination);
-            openCourseImportModal();
+            if (canCreateCourses) openCourseImportModal();
           }
         });
 
@@ -1476,6 +1948,9 @@
             closeInstructorCourseMenus();
             if (document.getElementById('instructor-course-confirm-modal').classList.contains('active')) {
               finishInstructorCourseConfirmation(false);
+            } else {
+              CoursePeople.close();
+              CourseAnnouncement.close();
             }
             if (instructorCourseSyncModal.classList.contains('active') &&
                 !document.getElementById('instructor-course-sync-cancel').disabled) {
@@ -1488,6 +1963,19 @@
           if (syncCourseButton) {
             const course = instructorCourses.find(item => item.course_id === syncCourseButton.dataset.openCourseSync);
             if (course) openInstructorCourseSyncModal(course);
+            return;
+          }
+
+          const announcementButton = event.target.closest('[data-open-course-announcement]');
+          if (announcementButton) {
+            const course = instructorCourses.find(item => item.course_id === announcementButton.dataset.openCourseAnnouncement);
+            if (course) CourseAnnouncement.open(course, announcementButton);
+            return;
+          }
+          const peopleButton = event.target.closest('[data-open-course-people]');
+          if (peopleButton) {
+            const course = instructorCourses.find(item => item.course_id === peopleButton.dataset.openCoursePeople);
+            if (course) CoursePeople.open(course, { auth, readApiResponse, confirm: confirmInstructorCourseAction, opener: peopleButton });
             return;
           }
 
@@ -1537,13 +2025,7 @@
               true,
             )) return;
             const courseId = deleteCourseButton.dataset.deleteCourse;
-            const previousCourses = instructorCourses;
-            const previousSelectedCourseId = selectedInstructorCourseId;
-            instructorCourses = instructorCourses.filter(course => course.course_id !== courseId);
-            if (selectedInstructorCourseId === courseId) {
-              selectedInstructorCourseId = instructorCourses.find(course => !course.archived)?.course_id || null;
-            }
-            renderInstructorCourses();
+            setCourseConfirmationBusy('Deleting…');
             try {
               const token = await auth.getToken();
               const response = await fetch('/api/instructor/courses', {
@@ -1555,12 +2037,16 @@
                 body: JSON.stringify({ course_id: courseId }),
               });
               const data = await readApiResponse(response);
+              instructorCourses = instructorCourses.filter(course => course.course_id !== courseId);
+              if (selectedInstructorCourseId === courseId) {
+                selectedInstructorCourseId = instructorCourses.find(course => !course.archived)?.course_id || null;
+              }
+              renderInstructorCourses();
               showMessage(`Deleted ${data.course.course_name}.`, 'Course Deleted');
             } catch (error) {
-              instructorCourses = previousCourses;
-              selectedInstructorCourseId = previousSelectedCourseId;
-              renderInstructorCourses();
-              showMessage(error.message || 'Could not delete the course.', 'Course deletion failed');
+              showMessage(error.message || 'Could not delete the course.', 'Course Not Deleted');
+            } finally {
+              setCourseConfirmationBusy();
             }
             return;
           }
@@ -1644,7 +2130,10 @@
                 });
               }
             }
-            course.assignments = sortInstructorAssignments([...previousAssignments, ...approvedAssignments]);
+            // Adding an item approves its suggested release date too.
+            course.assignments = sortInstructorAssignments([...previousAssignments, ...approvedAssignments.map(
+              ({ release_suggestion: suggested, ...assignment }) => (suggested ? { ...assignment, release: suggested.date } : assignment),
+            )]);
             course.assignment_count = (Number(previousAssignmentCount) || previousAssignments.length) + approvedAssignments.length;
             course.new_assignments = [];
             renderInstructorCourseDetail(course);
@@ -1669,6 +2158,49 @@
               course.new_assignments = previousNewAssignments;
               renderInstructorCourseDetail(course);
               showMessage(error.message || 'Could not save the assignment review.', 'Assignment review failed');
+            }
+            return;
+          }
+
+          const foundResourcesButton = event.target.closest('[data-add-found], [data-discard-found]');
+          if (foundResourcesButton) {
+            const courseId = foundResourcesButton.dataset.addFound || foundResourcesButton.dataset.discardFound;
+            const course = instructorCourses.find(item => item.course_id === courseId);
+            if (!course) return;
+            const adding = Boolean(foundResourcesButton.dataset.addFound);
+            const approved = new Map((course.assignments || [])
+              .filter(assignment => adding && assignment.suggested_resources?.length)
+              .map(assignment => [assignment.assignment_id, assignment.suggested_resources
+                .filter(resource => !uncheckedFoundResources.has(foundResourceKey(assignment, resource.link)))]));
+            const previousAssignments = course.assignments;
+            course.assignments = previousAssignments.map(({ suggested_resources: _found, ...assignment }) => ({
+              ...assignment,
+              resources: [...(assignment.resources || []), ...(approved.get(assignment.assignment_id) || [])],
+            }));
+            renderInstructorCourseDetail(course);
+            try {
+              const token = await auth.getToken();
+              const saved = await readApiResponse(await fetch('/api/instructor/courses', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({
+                  action: 'review_found_resources',
+                  course_id: courseId,
+                  approved_resources: [...approved].map(([assignmentId, resources]) => ({
+                    assignment_id: assignmentId,
+                    links: resources.map(resource => resource.link),
+                  })),
+                }),
+              }));
+              // Saved with each link at its place: Lecture 9 before Lecture 10.
+              for (const { assignment_id: id, resources } of saved.course?.assignments || []) {
+                const assignment = course.assignments.find(item => item.assignment_id === id);
+                if (assignment) assignment.resources = resources;
+              }
+            } catch (error) {
+              course.assignments = previousAssignments;
+              renderInstructorCourseDetail(course);
+              showMessage(error.message || 'Could not save the resources.', 'Resources Not Saved');
             }
             return;
           }
@@ -1936,7 +2468,22 @@
             finalizeButton.textContent = 'Publish Assignments';
           }
         });
+        document.getElementById('instructor-course-detail').addEventListener('click', event => {
+          const suggestionButton = event.target.closest('[data-release-suggestion]');
+          if (suggestionButton) answerReleaseSuggestion(suggestionButton, auth);
+        });
         document.getElementById('instructor-course-detail').addEventListener('change', event => {
+          const typeMenu = event.target.closest('[data-assignment-type]');
+          if (typeMenu) {
+            saveAssignmentType(typeMenu, auth);
+            return;
+          }
+          const typeName = event.target.closest('[data-type-name]');
+          if (typeName) {
+            const typed = customTypeValue(typeName.value);
+            if (typed) saveAssignmentType(typeName.previousElementSibling, auth, typed);
+            return;
+          }
           const checkbox = event.target.closest('[data-review-assignment]');
           if (!checkbox) return;
           reviewAssignmentSelections.set(
@@ -1957,8 +2504,19 @@
           const saveButton = event.currentTarget;
           const nameInput = document.getElementById('instructor-assignment-modal-name');
           const dueInput = document.getElementById('instructor-assignment-modal-due');
+          const due = dueInput.value &&
+            `${dueInput.value}T${document.getElementById('instructor-assignment-modal-time').value || '23:59'}`;
+          // Sent only when changed, so saving something else keeps Gradescope's release time.
+          const releaseInput = document.getElementById('instructor-assignment-modal-release');
+          const release = releaseInput.value === releaseInput.dataset.saved ? {} : { release: releaseInput.value };
+          // Empty means the course's own time zone, so the assignment follows it if it changes.
+          const zone = document.getElementById('instructor-assignment-modal-zone').value;
+          const timezone = zone === courseZone() ? '' : zone;
           const status = document.getElementById('instructor-assignment-modal-status');
           const assignmentName = nameInput.value.trim();
+          const type = document.getElementById('instructor-assignment-modal-type').value;
+          const category = (type === 'other'
+            && customTypeValue(document.getElementById('instructor-assignment-modal-type-name').value)) || type || undefined;
           const resources = [...document.querySelectorAll('#instructor-assignment-modal-resource-fields .instructor-assignment-resource-fields')]
             .map(row => {
               const [resourceType, resourceName, link] = row.querySelectorAll('input');
@@ -2005,16 +2563,20 @@
                   course_id: selectedInstructorCourseId,
                   assignment_id: editingAssignment.assignment_id,
                   assignment_name: assignmentName,
-                  due: dueInput.value,
-                  category: document.getElementById('instructor-assignment-modal-type').value || undefined,
+                  due,
+                  timezone,
+                  ...release,
+                  category,
                   resources,
                 }
                 : {
                   action: 'add_assignment',
                   course_id: selectedInstructorCourseId,
                   assignment_name: assignmentName,
-                  due: dueInput.value,
-                  category: document.getElementById('instructor-assignment-modal-type').value || undefined,
+                  due,
+                  timezone,
+                  ...release,
+                  category,
                   resources,
                 }),
             });
@@ -2027,6 +2589,11 @@
             saveButton.disabled = false;
           }
         });
+        document.getElementById('instructor-assignment-modal-type').addEventListener('change', event => {
+          const typeName = document.getElementById('instructor-assignment-modal-type-name');
+          typeName.hidden = event.currentTarget.value !== 'other';
+          if (!typeName.hidden) typeName.focus();
+        });
         document.getElementById('instructor-assignment-add-resource').addEventListener('click', () => {
           appendInstructorAssignmentResource();
         });
@@ -2037,7 +2604,7 @@
           }
         });
         const assignmentResourceFields = document.getElementById('instructor-assignment-modal-resource-fields');
-        const resourceTagCategories = ['Link', 'Reading', 'Slides', 'Video', 'Spec', 'Starter Code', 'Notes', 'Rubric'];
+        const resourceTagCategories = ['Link', 'Reading', 'Slides', 'Video', 'Spec', 'Starter Code', 'Notes', 'Reference', 'Rubric'];
         const renderResourceTagOptions = (field, filter = '') => {
           const options = field.querySelector('.instructor-resource-tag-options');
           const normalizedFilter = filter.trim().toLowerCase();
@@ -2110,9 +2677,8 @@
             }
           });
         });
-        courseNameInput.addEventListener('input', () => {
-          courseNameInput.classList.remove('course-name-missing');
-          courseNameInput.removeAttribute('aria-invalid');
+        [courseNameInput, courseTermInput, courseCodeInput].forEach(input => {
+          input.addEventListener('input', () => clearMissingField(input));
         });
         gradescopeTaConfirm.addEventListener('change', () => {
           gradescopeTaConfirmField.classList.remove('course-import-confirm-missing');
@@ -2128,12 +2694,30 @@
           const gradescopeCourseId = gradescopeCourseInput.value.trim();
           const courseWebsiteUrl = courseWebsiteInput.value.trim();
           const isEditingCourse = Boolean(editingCourseId);
-          if (!courseName) {
-            courseNameInput.setAttribute('aria-invalid', 'true');
-            courseNameInput.classList.add('course-name-missing');
-            courseImportStatus.textContent = 'Enter a course name.';
+          if (!isEditingCourse && courseCodeUnsettled()) {
+            const typedCode = courseCodeInput.value;
+            submitCourseImportButton.disabled = true;
+            await settleCourseCode();
+            submitCourseImportButton.disabled = false;
+            // It can't be changed later, so a code picked just now is shown before it is used.
+            if (typedCode.trim() && courseCodeInput.value !== typedCode) {
+              courseImportStatus.textContent = `${courseCodeHelp.textContent} Click Create New Course again to use it.`;
+              courseImportStatus.style.color = 'var(--muted)';
+              return;
+            }
+          }
+          // An existing course's code can't be edited, so only new ones are asked for it.
+          const missing = [
+            [courseNameInput, 'Enter a course name.'], [courseTermInput, 'Enter a term.'],
+            ...(isEditingCourse ? [] : [[courseCodeInput, 'Enter a course code.']]),
+          ].find(([input]) => !input.value.trim());
+          if (missing) {
+            const [input, message] = missing;
+            input.setAttribute('aria-invalid', 'true');
+            input.classList.add('course-field-missing');
+            courseImportStatus.textContent = message;
             courseImportStatus.style.color = '#c0392b';
-            courseNameInput.focus();
+            input.focus();
             return;
           }
           if (!isEditingCourse && courseCodeTaken) {
@@ -2180,9 +2764,13 @@
                 'Authorization': `Bearer ${token}`,
               },
               body: JSON.stringify({
-                ...(isEditingCourse ? { course_id: editingCourseId } : {}),
-                ...(!isEditingCourse && courseCodeInput.value.trim() ? { course_code: courseCodeInput.value.trim() } : {}),
+                ...(isEditingCourse ? { course_id: editingCourseId } : { course_code: courseCodeInput.value.trim() }),
+                release_reminder: document.getElementById('course-release-reminder').checked,
+                release_source: document.getElementById('course-release-reminder').checked
+                  ? document.getElementById('course-release-source').value || undefined : undefined,
+                project_early_reminder: document.getElementById('course-project-early-reminder').checked,
                 course_name: courseName,
+                timezone: document.getElementById('course-time-zone').value,
                 term: courseTerm,
                 gradescope_url: gradescopeCourseId,
                 course_website_url: courseWebsiteUrl,
@@ -2212,7 +2800,8 @@
                 (found > newCount ? ` (${found - newCount} already in this course).` : '.')
               : '';
             const statusMessage = `Updated ${data.course.course_name}.${syncSentence}` +
-              (newCount ? ' Review the newly found assignments.' : '');
+              (newCount ? ' Review the newly found assignments.' : '') +
+              (data.course.found_resource_count ? ` ${countOf(data.course.found_resource_count, 'new resource')} to review.` : '');
             showMessage(statusMessage, 'Course Updated');
           } catch (error) {
             courseImportProgress.stop();

@@ -1,5 +1,7 @@
+import json
 import sys
 import unittest
+from html import escape
 from pathlib import Path
 from unittest.mock import patch
 
@@ -88,8 +90,19 @@ class ParseAssignmentsTest(unittest.TestCase):
                 "id": "123",
                 "title": "Homework 1",
                 "due": "2026-10-30T23:59:00Z",
+                "release": None,
             }],
         )
+
+    def test_reads_the_due_time_and_release_date_from_the_submission_window(self):
+        row = {"type": "assignment", "id": "assignment_123", "title": "Homework 1", "submission_window": {
+            "release_date": "2026-10-20T09:00:00.000000-07:00", "due_date": "2026-10-30T17:00:00.000000-07:00",
+            "hard_due_date": "2026-11-01T17:00:00.000000-07:00"}}
+        props = escape(json.dumps({"table_data": [row]}))
+        self.assertEqual(parse_assignments(f'<div data-react-props="{props}"></div>'), [{
+            "id": "123", "title": "Homework 1",
+            "due": "2026-10-30T17:00:00.000000-07:00", "release": "2026-10-20T09:00:00.000000-07:00",
+        }])
 
     def test_missing_due_date_is_preserved_as_none(self):
         html = (

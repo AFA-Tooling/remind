@@ -78,3 +78,12 @@ test('missing assignment_name is rejected with 400', async () => {
   await handler({ method: 'GET', query: {} }, res, { getDb: () => makeDb([]) });
   assert.equal(res.statusCode, 400);
 });
+
+test('resources come in the order of the instructor\'s list, not by name', async () => {
+  // The database returns them by name: "Lecture 10" before "Lecture 9".
+  const docs = [['Assignment Link', 0], ['Ch 9.1', 1], ['Lecture 10', 3], ['Lecture 9', 2]].map(([name, position]) => (
+    { id: name, assignment_name: 'Homework 5', course_code: 'BIO1', resource_name: name, link: 'https://bio.example.edu/', position }));
+  const res = makeRes();
+  await handler({ method: 'GET', query: { assignment_name: 'Homework 5' } }, res, { getDb: () => makeDb(docs) });
+  assert.deepEqual(res.body.data.map(r => r.resource_name), ['Assignment Link', 'Ch 9.1', 'Lecture 9', 'Lecture 10']);
+});

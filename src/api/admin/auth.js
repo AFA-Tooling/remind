@@ -9,6 +9,12 @@ function getAdminEmails() {
   return (process.env.ADMIN_EMAILS || '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean);
 }
 
+/** Whether a decoded sign-in token belongs to an admin. Like instructors, only a verified email counts. */
+export function isAdminToken(token) {
+  const email = token?.email?.toLowerCase();
+  return Boolean(email && token.email_verified === true && getAdminEmails().includes(email));
+}
+
 export async function verifyAdminAuth(req) {
   const authHeader = req.headers?.authorization || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
@@ -26,10 +32,7 @@ export async function verifyAdminAuth(req) {
     const decodedToken = await getAuth().verifyIdToken(token);
     const email = decodedToken.email?.toLowerCase();
 
-    const adminEmails = getAdminEmails();
-    console.log('Admin auth check - Email:', email, 'Allowed:', adminEmails);
-
-    if (!email || !adminEmails.includes(email)) {
+    if (!isAdminToken(decodedToken)) {
       return { authorized: false, error: 'Not an admin user' };
     }
 

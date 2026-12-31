@@ -107,3 +107,19 @@ test('an old-shape student matching the roster gets the list written once, then 
   const second = await syncStudentCourseFromRoster(db, 's@berkeley.edu');
   assert.equal(second.patched, false);
 });
+
+test('every instructor-created course a student is in is loaded, not just one', async () => {
+  const { getCourse, registerCourse } = await import('../../shared/courses.js');
+  const config = (id) => ({ display_name: id, categories: [{ id: 'homework', name: 'Homework' }] });
+  const db = makeDb({
+    class_roster: { 's@berkeley.edu': { course_code: 'CS61A', course_codes: ['CS61A', 'CS70-T1', 'CS70-T2'] } },
+    students: { 's@berkeley.edu': { course_code: 'CS61A', category_prefs: {} } },
+    course_configs: { 'CS70-T1': config('CS70-T1'), 'CS70-T2': config('CS70-T2') },
+  });
+  const result = await syncStudentCourseFromRoster(db, 's@berkeley.edu');
+  assert.deepEqual(result.courseCodes, ['CS61A', 'CS70-T1', 'CS70-T2']);
+  assert.equal(getCourse('CS70-T1')?.display_name, 'CS70-T1');
+  assert.equal(getCourse('CS70-T2')?.display_name, 'CS70-T2');
+  registerCourse('CS70-T1', null);
+  registerCourse('CS70-T2', null);
+});

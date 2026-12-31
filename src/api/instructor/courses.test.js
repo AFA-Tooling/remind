@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import realHandler from './courses.js';
+import { termCode } from './studentRecords.js';
 
 // Approved instructors for these tests (see account/instructorAccess.js).
 process.env.INSTRUCTOR_EMAILS = 'instructor1@berkeley.edu,instructor2@berkeley.edu';
@@ -15,6 +16,13 @@ function makeRes() {
   res.status = code => { res.statusCode = code; return res; };
   res.json = body => { res.body = body; return res; };
   return res;
+}
+
+// Firestore's == and array-contains.
+function matches(data, field, op, value) {
+  return op === 'array-contains'
+    ? Array.isArray(data[field]) && data[field].includes(value)
+    : data[field] === value;
 }
 
 function makeDb(role = 'instructor') {
@@ -45,7 +53,7 @@ function makeDb(role = 'instructor') {
             },
           };
         },
-        where(field, _op, value) {
+        where(field, op, value) {
           let selected = [...docs.entries()]
             .filter(([key]) => key.startsWith(`${name}/`))
             .map(([key, data]) => ({
@@ -59,13 +67,10 @@ function makeDb(role = 'instructor') {
                 },
               },
             }));
-          const matches = (doc, f, op, v) => (op === 'array-contains'
-            ? Array.isArray(doc.data[f]) && doc.data[f].includes(v)
-            : doc.data[f] === v);
-          selected = selected.filter(doc => matches(doc, field, _op, value));
+          selected = selected.filter(doc => matches(doc.data, field, op, value));
           return {
-            where(nextField, _nextOp, nextValue) {
-              selected = selected.filter(doc => matches(doc, nextField, _nextOp, nextValue));
+            where(nextField, nextOp, nextValue) {
+              selected = selected.filter(doc => matches(doc.data, nextField, nextOp, nextValue));
               return this;
             },
             limit(count) {
@@ -2103,10 +2108,10 @@ test('a re-sync records the course website as a second source of items the cours
   const stored = id => [...db._docs.values()].find(data => data.assignment_id === id && data.course_id === courseId);
   assert.deepEqual(stored('gs-hw1').merged_versions.map(version => version.source), ['gradescope', 'website']);
   assert.ok(stored('gs-hw1').source_ids.includes('0123456789abcdef0123456789abcdef'));
-  // Still in review, so the sync shows both dates and leaves the choice to the instructor.
+  // Still in review, so the sync shows both dates; Gradescope's is used and flagged to confirm.
   assert.deepEqual(stored('gs-hw2').merged_versions.map(version => [version.source, version.due]),
     [['gradescope', '2026-10-08'], ['website', '2026-10-09']]);
-  assert.equal(stored('gs-hw2').due, null);
+  assert.equal(stored('gs-hw2').due, '2026-10-08');
   assert.ok(stored('gs-hw2').review_reasons.length);
 
   // Syncing again does not list the website twice.
@@ -2467,6 +2472,34 @@ test('versions of a merged item can be added on their own after a later sync', a
   assert.equal(db._docs.has('instructor_course_assignments/uid-1__cs10__1'), false);
 });
 
+test('all versions of an item can be published together as separate assignments', async () => {
+  const db = makeDb();
+  db._docs.set('instructor_courses/uid-1__cs162', {
+    owner_uid: 'uid-1', course_id: 'cs162', course_name: 'CS 162', status: 'pending_review',
+  });
+  db._docs.set('instructor_course_assignment_reviews/uid-1__cs162__6', {
+    owner_uid: 'uid-1', course_id: 'cs162', assignment_id: '6', assignment_name: 'Homework 6', due: null,
+    source: 'website', html_url: '', resources: [], review_reasons: ['Versions are due on different days.'],
+    merged_versions: [
+      { assignment_name: 'Homework 6 Gradescope Raft Quiz', due: '2026-11-30', source: 'website', html_url: '' },
+      { assignment_name: 'Homework 6', due: '2026-12-11', source: 'website', html_url: '' },
+      { assignment_name: 'Homework 6 Quiz', due: '2026-11-30', source: 'website', html_url: '' },
+    ],
+  });
+  const res = makeRes();
+  await handler(
+    { method: 'PUT', body: { action: 'finalize', course_id: 'cs162', approved_assignment_ids: ['6#v0', '6#v1', '6#v2'] } },
+    res,
+    { verifyUserAuth: authorized, getDb: () => db },
+  );
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  const published = [...db._docs].filter(([key]) => key.startsWith('instructor_course_assignments/'))
+    .map(([, doc]) => [doc.assignment_name, doc.due]);
+  assert.deepEqual(published, [
+    ['Homework 6 Gradescope Raft Quiz', '2026-11-30'], ['Homework 6', '2026-12-11'], ['Homework 6 Quiz', '2026-11-30'],
+  ]);
+});
+
 test('a version of a merged item can be edited and deleted like an assignment', async () => {
   const db = makeDb();
   db._docs.set('instructor_courses/uid-1__cs10', {
@@ -2502,6 +2535,50 @@ test('a version of a merged item can be edited and deleted like an assignment', 
   assert.equal(removed.statusCode, 200, JSON.stringify(removed.body));
   assert.deepEqual(db._docs.get(key).merged_versions.map(version => version.assignment_name), ['Lab 2 Conceptual']);
   assert.equal((await put({ action: 'remove_assignment', assignment_id: '1#v5' })).statusCode, 404);
+});
+
+test('a new course lists every part of a project, each with where its dates were found', async () => {
+  const db = makeDb();
+  const call = async (method, body) => {
+    const res = makeRes();
+    await handler({ method, body, query: {} }, res, {
+      verifyUserAuth: authorized, getDb: () => db, importRoster: async id => ({ course_id: id, students: [] }),
+      importCourse: async () => ({ course_id: '9', course_url: 'https://www.gradescope.com/courses/9', assignments: [
+        { id: '1', title: 'Project 4: Artifact', due: '2026-11-13T23:59:00-08:00', html_url: '' },
+        { id: '2', title: 'Postterm 3: with Snap!', due: '2050-11-05T23:59:00-07:00', html_url: '' },
+      ] }),
+      importCourseWebsite: async url => ({ course_url: url, website_term: 'Fall 2026', pages_crawled: 3, candidates_reviewed: 4, assignments: [
+        ['a', 'Project 4 Research Document', '2026-10-28'], ['b', 'Project 4 Artifact', '2026-11-13'],
+        ['c', 'Project 4 Peer Comments', '2026-11-20'], ['d', 'Postterm 3', '2026-12-13'],
+      ].map(([id, title, due]) => ({
+        id: id.repeat(32), title, due, source: 'website', html_url: 'https://cs.example.edu/', resources: [],
+        due_source: { page: 'Projects', url: 'https://cs.example.edu/projects/', text: `${title} | ${due}` },
+      })) }),
+    });
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+    return res.body;
+  };
+  const { course: { course_id } } = await call('POST', {
+    course_name: 'CS 10', term: 'Fall 2026', course_website_url: 'https://cs.example.edu/', gradescope_url: '9',
+  });
+  const review = async () => (await call('GET')).courses[0].pending_assignments;
+  const found = item => (item.due_source || item.merged_versions?.find(version => version.due_source)?.due_source)?.text;
+  assert.deepEqual((await review()).map(item => [item.assignment_name, String(item.due).slice(0, 10), found(item)]).sort(), [
+    ['Postterm 3: with Snap!', '2026-12-13', 'Postterm 3 | 2026-12-13'], // Gradescope's 2050 is a placeholder
+    ['Project 4 Peer Comments', '2026-11-20', 'Project 4 Peer Comments | 2026-11-20'],
+    ['Project 4 Research Document', '2026-10-28', 'Project 4 Research Document | 2026-10-28'],
+    ['Project 4: Artifact', '2026-11-13', 'Project 4 Artifact | 2026-11-13'],
+  ]);
+
+  // A date the instructor picks is not from that page any more; a new name or time changes nothing.
+  const edit = (assignment_id, assignment_name, due) =>
+    call('PUT', { action: 'update_assignment', course_id, assignment_id, assignment_name, due, resources: [] });
+  const comments = 'c'.repeat(32);
+  const source = async () => (await review()).find(item => item.assignment_id === comments).due_source?.page;
+  await edit(comments, 'Peer Comments', '2026-11-20T17:00');
+  assert.equal(await source(), 'Projects');
+  await edit(comments, 'Peer Comments', '2026-11-21');
+  assert.equal(await source(), undefined);
 });
 
 test('items merged under the old date rule switch to the new one, and editing clears notes', async () => {
@@ -2620,6 +2697,7 @@ test('a published instructor course reaches its students through the existing re
     assignment_name: 'Homework 1',
     due: '2026-09-08T23:59:59',
     release: null,
+    release_notice: null,
     updated_at: undefined,
   });
   assert.equal(db._docs.get('deadlines/CS70-FA26__Lab_1').due, '2026-09-02T23:59:00');
@@ -2656,8 +2734,45 @@ test('a published instructor course reaches its students through the existing re
   assert.equal(db._docs.has('class_roster/ana@berkeley.edu'), false, 'only course gone: roster entry deleted');
   assert.deepEqual(db._docs.get('class_roster/other@berkeley.edu').course_codes, ['CS61A'], 'other course kept');
   assert.equal(db._docs.get('class_roster/other@berkeley.edu').course_code, 'CS61A');
+  assert.deepEqual(db._docs.get('class_roster/other@berkeley.edu').course_codes, ['CS61A']);
   // Ana's account no longer lists the deleted course.
   assert.deepEqual(db._docs.get('students/Ana@berkeley.edu').course_codes, []);
+});
+
+test('dropping or deleting an instructor course never touches a student\'s other courses', async () => {
+  const { syncCourseRoster, removeCourseFromStudents } = await import('./studentRecords.js');
+  const db = makeDb();
+  const seed = (email, codes, extra = {}) => {
+    db._docs.set(`class_roster/${email}`, { name: email, email, course_code: codes[0], course_codes: codes });
+    db._docs.set(`students/${email}`, { email, course_code: codes[0], course_codes: codes, ...extra });
+  };
+  seed('both@b.edu', ['CS61A', 'CS70-FA26']);
+  seed('first@b.edu', ['CS70-FA26', 'CS61C'], { category_prefs: { homework: false, exam: true } });
+  seed('only@b.edu', ['CS70-FA26']);
+  seed('pinned@b.edu', ['CS70-FA26'], { course_code_pinned: true });
+  seed('stays@b.edu', ['CS61C', 'CS70-FA26']);
+  seed('unrelated@b.edu', ['CS61A']);
+
+  const summary = await syncCourseRoster(db, 'CS70-FA26', [{ name: 'Stays', email: 'stays@b.edu' }]);
+  assert.equal(summary.removed, 4);
+  assert.equal(summary.added, 0);
+  const codes = key => db._docs.get(key)?.course_codes;
+  assert.deepEqual(codes('class_roster/both@b.edu'), ['CS61A']);
+  assert.deepEqual(codes('students/both@b.edu'), ['CS61A']);
+  // The single legacy course moves to one they still have, with its types.
+  assert.equal(db._docs.get('class_roster/first@b.edu').course_code, 'CS61C');
+  assert.equal(db._docs.get('students/first@b.edu').course_code, 'CS61C');
+  assert.deepEqual(db._docs.get('students/first@b.edu').category_prefs, { lab: true, homework: false, project: true });
+  // No course left: off the roster, and no more reminders for it.
+  assert.equal(db._docs.has('class_roster/only@b.edu'), false);
+  assert.deepEqual(codes('students/only@b.edu'), []);
+  assert.deepEqual(codes('students/pinned@b.edu'), ['CS70-FA26']);
+  assert.deepEqual(codes('class_roster/stays@b.edu'), ['CS61C', 'CS70-FA26']);
+
+  await removeCourseFromStudents(db, 'CS70-FA26');
+  assert.deepEqual(codes('class_roster/stays@b.edu'), ['CS61C']);
+  assert.deepEqual(codes('students/stays@b.edu'), ['CS61C']);
+  assert.deepEqual(codes('class_roster/unrelated@b.edu'), ['CS61A']);
 });
 
 test('a Gradescope course already set up in AutoRemind cannot be created again', async () => {
@@ -2842,8 +2957,12 @@ test('course codes are never shared, even when courses are published at the same
   db._docs.set('students/old@berkeley.edu', { course_code: 'EE16A' });
   assert.equal(await ensureCourseCode(db, courseDoc('d', 'EE 16A')), 'EE16A-2');
   assert.equal(await ensureCourseCode(db, courseDoc('e', 'CS 61A')), 'CS61A-2');
+  // Also when it is only in a student's list, or is the key bCourses settings use.
+  db._docs.set('students/two@berkeley.edu', { course_code: 'CS61A', course_codes: ['CS61A', 'EE16B'] });
+  assert.equal(await ensureCourseCode(db, courseDoc('g', 'EE 16B')), 'EE16B-2');
+  assert.equal(await ensureCourseCode(db, courseDoc('h', 'bCourses')), 'BCOURSES-2');
 
-  // A deleted course's code stays claimed and is never handed out again.
+  // A code that was claimed moments ago isn't handed out, even while its course isn't there.
   db._docs.delete('instructor_courses/a');
   db._docs.delete('instructor_courses/b');
   const again = await ensureCourseCode(db, courseDoc('f', 'CS 70'));
@@ -3002,4 +3121,572 @@ test('a self-selected instructor not on INSTRUCTOR_EMAILS is refused on every re
   // Nothing was imported, so the Gradescope ID was never claimed.
   assert.equal(gradescopeCalls, 0);
   assert.equal(db._docs.has('gradescope_course_ids/4242'), false);
+});
+
+/** A published course with one Gradescope project and one homework. */
+async function publishedCourse(db) {
+  const deps = {
+    verifyUserAuth: authorized,
+    getDb: () => db,
+    importCourse: async id => ({
+      course_id: id,
+      course_url: '',
+      assignments: [
+        { id: '1', title: 'Project 1', due: '2099-10-20T17:00:00-07:00', release: '2099-10-01T09:00:00-07:00' },
+        { id: '2', title: 'Homework 1', due: '2099-09-08' },
+      ],
+    }),
+  };
+  const call = async body => {
+    const res = makeRes();
+    await handler({ method: body.action || body.course_id ? 'PUT' : 'POST', body }, res, deps);
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+    return res.body;
+  };
+  const { course } = await call({ course_name: 'CS 12', term: 'Fall 2099', gradescope_url: '4321' });
+  await call({ action: 'finalize', course_id: course.course_id, approved_assignment_ids: ['1', '2'] });
+  return { call, deps, courseId: course.course_id, code: course.course_code };
+}
+
+test('due times and release dates reach students, and editing keeps or changes the time', async () => {
+  const db = makeDb();
+  const { call, deps, courseId, code } = await publishedCourse(db);
+  const project = () => db._docs.get(`deadlines/${code}__Project_1`);
+  assert.equal(project().due, '2099-10-20T17:00:00');
+  assert.equal(project().release, '2099-10-01T09:00:00');
+  assert.equal(db._docs.get(`deadlines/${code}__Homework_1`).due, '2099-09-08T23:59:59');
+
+  const edit = due => ({ action: 'update_assignment', course_id: courseId, assignment_id: '1', assignment_name: 'Project 1', due });
+  await call(edit('2099-10-21T09:30'));
+  assert.equal(project().due, '2099-10-21T09:30:00');
+  assert.equal(project().release, '2099-10-01T09:00:00');
+  await call(edit('2099-10-21T23:59'));
+  assert.equal(project().due, '2099-10-21T23:59:59');
+  for (const bad of ['2099-10-21T25:00', '2099-10-21T9:30', 'tomorrow', '']) {
+    const res = makeRes();
+    await handler({ method: 'PUT', body: edit(bad) }, res, deps);
+    assert.equal(res.statusCode, 400, bad);
+  }
+});
+
+test('release and early project reminders are off until switched on per course', async () => {
+  const db = makeDb();
+  const { call, courseId, code } = await publishedCourse(db);
+  const enabled = () => {
+    const { features } = db._docs.get(`course_configs/${code}`);
+    return [features.release_reminder.enabled, features.project_early_reminder.enabled];
+  };
+  assert.deepEqual(enabled(), [false, false]);
+  const course = { course_id: courseId, course_name: 'CS 12', term: 'Fall 2099' };
+  await call({ ...course, release_reminder: true });
+  assert.deepEqual(enabled(), [true, false]);
+  await call({ ...course, project_early_reminder: true });
+  assert.deepEqual(enabled(), [true, true], 'a switch left out of the request keeps its setting');
+  await call({ ...course, release_reminder: false, project_early_reminder: false });
+  assert.deepEqual(enabled(), [false, false]);
+  await call({ ...course, release_reminder: true, project_early_reminder: true });
+  assert.deepEqual(enabled(), [true, true]);
+  // No projects left: the early option has nothing to act on, so students don't see it.
+  await call({ action: 'update_assignment_type', course_id: courseId, assignment_id: '1', category: 'homework' });
+  assert.deepEqual(enabled(), [true, false]);
+});
+
+test('changing a type from the list changes only the type, and keeps review warnings', async () => {
+  const db = makeDb();
+  const { call, deps, courseId, code } = await publishedCourse(db);
+  await call({ action: 'update_assignment_type', course_id: courseId, assignment_id: '2', category: 'lab' });
+  const published = db._docs.get(`instructor_course_assignments/uid-1__${courseId}__2`);
+  assert.deepEqual([published.category, published.assignment_name, published.due], ['lab', 'Homework 1', '2099-09-08']);
+  assert.ok(db._docs.get(`course_configs/${code}`).categories.some(category => category.id === 'lab'));
+
+  const key = `instructor_course_assignment_reviews/uid-1__${courseId}__9`;
+  db._docs.set(key, {
+    owner_uid: 'uid-1', course_id: courseId, assignment_id: '9', assignment_name: 'Quiz 1', due: null, source: 'gradescope',
+    review_reasons: ['Versions are due on different days. Use Edit to choose the due date.'],
+    merged_versions: [{ assignment_name: 'Quiz 1', due: '2099-09-08', source: 'gradescope' }],
+  });
+  const review = { action: 'update_assignment_type', course_id: courseId, in_review: true };
+  await call({ ...review, assignment_id: '9', category: 'exam' });
+  await call({ ...review, assignment_id: '9#v0', category: 'project' });
+  assert.equal(db._docs.get(key).category, 'exam');
+  assert.equal(db._docs.get(key).review_reasons.length, 1);
+  await call({ action: 'review_synced_assignments', course_id: courseId, approved_assignment_ids: ['9#v0'] });
+  assert.equal(db._docs.get(`instructor_course_assignments/uid-1__${courseId}__9-v0`).category, 'project');
+
+  const res = makeRes();
+  await handler({ method: 'PUT', body: { ...review, assignment_id: '9', category: 'nonsense' } }, res, deps);
+  assert.equal(res.statusCode, 400);
+});
+
+test('a course’s time zone decides when its deadlines are due, and changing it moves them', async () => {
+  const db = makeDb();
+  const { call, deps, courseId, code } = await publishedCourse(db);
+  const deadline = name => db._docs.get(`deadlines/${code}__${name}`);
+  assert.equal('time_zone' in deadline('Homework_1'), false);
+
+  const course = { course_id: courseId, course_name: 'CS 12', term: 'Fall 2099' };
+  const { course: saved } = await call({ ...course, timezone: 'America/New_York' });
+  assert.equal(saved.timezone, 'America/New_York');
+  // 11:59 PM in New York is 8:59 PM in Berkeley. Gradescope's own time is an exact moment, so it stays.
+  assert.equal(deadline('Homework_1').due, '2099-09-08T20:59:59');
+  assert.equal(deadline('Homework_1').time_zone, 'America/New_York');
+  assert.equal(deadline('Project_1').due, '2099-10-20T17:00:00');
+  assert.equal(deadline('Project_1').release.slice(0, 10), '2099-10-01');
+
+  await call({ action: 'update_assignment', course_id: courseId, assignment_id: '1', assignment_name: 'Project 1', due: '2099-10-21T09:30' });
+  assert.equal(deadline('Project_1').due, '2099-10-21T06:30:00');
+  await call(course);
+  assert.equal(deadline('Homework_1').time_zone, 'America/New_York', 'a request without a time zone keeps it');
+
+  await call({ ...course, timezone: 'America/Los_Angeles' });
+  assert.equal(deadline('Homework_1').due, '2099-09-08T23:59:59');
+  assert.equal('time_zone' in deadline('Homework_1'), false);
+
+  const res = makeRes();
+  await handler({ method: 'PUT', body: { ...course, timezone: 'Mars/Base' } }, res, deps);
+  assert.equal(res.statusCode, 400);
+});
+
+test('a new course keeps its time zone through review, and sources are matched by its days', async () => {
+  const db = makeDb();
+  const deps = {
+    verifyUserAuth: authorized,
+    getDb: () => db,
+    // 10 PM in Berkeley on the 7th is already the 8th in New York, the day the website lists.
+    importCourse: async id => ({
+      course_id: id, course_url: '', assignments: [{ id: '1', title: 'Homework 1', due: '2099-09-07T22:00:00-07:00' }],
+    }),
+    importCourseWebsite: async url => ({
+      course_url: url, pages_crawled: 1, pages_skipped: 0, candidates_reviewed: 1,
+      assignments: [{ id: 'a'.repeat(32), title: 'Homework 1', due: '2099-09-08', source: 'website', html_url: url, resources: [] }],
+    }),
+  };
+  const call = async (method, body) => {
+    const res = makeRes();
+    await handler({ method, body }, res, deps);
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+    return res.body.course;
+  };
+  const created = await call('POST', {
+    course_name: 'CS 12', term: 'Fall 2099', timezone: 'America/New_York', gradescope_url: '4321', course_website_url: 'https://cs.example.edu/',
+  });
+  assert.equal(created.timezone, 'America/New_York');
+  assert.equal(created.pending_assignments.length, 1);
+  assert.deepEqual(created.pending_assignments[0].review_reasons || [], []);
+  await call('PUT', { action: 'finalize', course_id: created.course_id, approved_assignment_ids: ['1'] });
+  assert.equal(db._docs.get(`instructor_courses/uid-1__${created.course_id}`).timezone, 'America/New_York');
+  assert.equal(db._docs.get(`deadlines/${created.course_code}__Homework_1`).time_zone, 'America/New_York');
+});
+
+test('one assignment can have its own time zone, and go back to its course’s', async () => {
+  const db = makeDb();
+  const { call, deps, courseId, code } = await publishedCourse(db);
+  const deadline = name => db._docs.get(`deadlines/${code}__${name}`);
+  const edit = extra => ({
+    action: 'update_assignment', course_id: courseId, assignment_id: '2', assignment_name: 'Homework 1', due: '2099-09-08T23:59', ...extra,
+  });
+  await call(edit({ timezone: 'America/New_York' }));
+  assert.deepEqual([deadline('Homework_1').due, deadline('Homework_1').time_zone], ['2099-09-08T20:59:59', 'America/New_York']);
+  assert.equal('time_zone' in deadline('Project_1'), false, 'only that assignment changes');
+
+  // It keeps its zone when the course's changes, and a Pacific one in such a course says so.
+  const course = { course_id: courseId, course_name: 'CS 12', term: 'Fall 2099' };
+  await call({ ...course, timezone: 'Europe/London' });
+  assert.equal(deadline('Homework_1').time_zone, 'America/New_York');
+  assert.equal(deadline('Project_1').time_zone, 'Europe/London');
+  await call(edit({ timezone: 'America/Los_Angeles' }));
+  assert.deepEqual([deadline('Homework_1').due, deadline('Homework_1').time_zone], ['2099-09-08T23:59:59', 'America/Los_Angeles']);
+
+  await call(edit()); // a request without a time zone keeps it
+  assert.equal(deadline('Homework_1').time_zone, 'America/Los_Angeles');
+  await call(edit({ timezone: '' }));
+  assert.deepEqual([deadline('Homework_1').due, deadline('Homework_1').time_zone], ['2099-09-08T15:59:59', 'Europe/London']);
+
+  const res = makeRes();
+  await handler({ method: 'PUT', body: edit({ timezone: 'Mars/Base' }) }, res, deps);
+  assert.equal(res.statusCode, 400);
+});
+
+test('a time zone chosen during review is kept when the assignment is published', async () => {
+  const db = makeDb();
+  const { call, courseId, code } = await publishedCourse(db);
+  for (const id of ['8', '9']) {
+    db._docs.set(`instructor_course_assignment_reviews/uid-1__${courseId}__${id}`, {
+      owner_uid: 'uid-1', course_id: courseId, assignment_id: id, assignment_name: `Quiz ${id}`, due: '2099-09-08', source: 'gradescope',
+      review_reasons: [], merged_versions: [{ assignment_name: `Quiz ${id} (A)`, due: '2099-09-08', source: 'gradescope' }],
+    });
+  }
+  const edit = { action: 'update_synced_assignment', course_id: courseId, due: '2099-09-08T23:59', timezone: 'America/New_York' };
+  await call({ ...edit, assignment_id: '8', assignment_name: 'Quiz 8' });
+  await call({ ...edit, assignment_id: '9#v0', assignment_name: 'Quiz 9A' });
+  await call({ action: 'review_synced_assignments', course_id: courseId, approved_assignment_ids: ['8', '9#v0'] });
+  assert.equal(db._docs.get(`deadlines/${code}__Quiz_8`).due, '2099-09-08T20:59:59');
+  assert.equal(db._docs.get(`deadlines/${code}__Quiz_9A`).time_zone, 'America/New_York');
+
+  await call({ action: 'add_assignment', course_id: courseId, assignment_name: 'Lab 5', due: '2099-09-09T23:59', timezone: 'America/New_York' });
+  assert.equal(db._docs.get(`deadlines/${code}__Lab_5`).due, '2099-09-09T20:59:59');
+});
+
+test('reminder switches chosen while creating a course are kept when it is published', async () => {
+  const db = makeDb();
+  const deps = {
+    verifyUserAuth: authorized,
+    getDb: () => db,
+    importCourse: async id => ({
+      course_id: id, course_url: '', assignments: [{ id: '1', title: 'Project 1', due: '2099-10-20', release: '2099-10-01' }],
+    }),
+  };
+  const call = async (method, body) => {
+    const res = makeRes();
+    await handler({ method, body }, res, deps);
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+    return res.body.course;
+  };
+  const course = await call('POST', {
+    course_name: 'CS 12', term: 'Fall 2099', gradescope_url: '4321', release_reminder: false, project_early_reminder: true,
+  });
+  await call('PUT', { action: 'finalize', course_id: course.course_id, approved_assignment_ids: ['1'] });
+  const { features } = db._docs.get(`course_configs/${course.course_code}`);
+  assert.deepEqual([features.release_reminder.enabled, features.project_early_reminder.enabled], [false, true]);
+});
+
+test('release dates come only from the source the instructor picked, unless they typed one', async () => {
+  const db = makeDb();
+  const website = (n, title, extra) => ({
+    id: String(n).repeat(32), title, due: '2099-10-20', source: 'website', html_url: 'https://cs.example.edu/', resources: [], ...extra,
+  });
+  const deps = {
+    verifyUserAuth: authorized,
+    getDb: () => db,
+    importCourse: async id => ({
+      course_id: id, course_url: '', assignments: [
+        { id: '1', title: 'Homework 1', due: '2099-10-20', release: '2099-10-01' },
+        { id: '2', title: 'Homework 2', due: '2099-10-20', release: '2099-10-02' },
+      ],
+    }),
+    importCourseWebsite: async url => ({
+      course_url: url, pages_crawled: 1, pages_skipped: 0, candidates_reviewed: 2,
+      assignments: [website(1, 'Homework 1', { release: '2099-10-08' }), website(3, 'Homework 3', { release: '2099-10-09' })],
+    }),
+  };
+  const call = async (method, body) => {
+    const res = makeRes();
+    await handler({ method, body }, res, deps);
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+    return res.body;
+  };
+  const form = { course_name: 'CS 12', term: 'Fall 2099' };
+  const { course } = await call('POST', {
+    ...form, release_source: 'website', gradescope_url: '4321', course_website_url: 'https://cs.example.edu/',
+  });
+  const ids = course.pending_assignments.map(item => item.assignment_id);
+  await call('PUT', { action: 'finalize', course_id: course.course_id, approved_assignment_ids: ids });
+  const released = () => [1, 2, 3].map(n =>
+    db._docs.get(`deadlines/${course.course_code}__Homework_${n}`).release?.slice(0, 10) || null);
+  const shown = async () => {
+    const [listed] = (await call('GET')).courses;
+    return [1, 2, 3].map(n => listed.assignments.find(item => item.assignment_name === `Homework ${n}`).release || null);
+  };
+  assert.deepEqual(released(), ['2099-10-08', null, '2099-10-09']);
+  assert.deepEqual(await shown(), released(), 'instructors see what students get');
+
+  await call('PUT', { ...form, course_id: course.course_id, release_source: 'gradescope' });
+  assert.deepEqual(released(), ['2099-10-01', '2099-10-02', null]);
+  assert.deepEqual(await shown(), released());
+
+  const third = ids.find(id => id.startsWith('3'));
+  await call('PUT', {
+    action: 'update_assignment', course_id: course.course_id, assignment_id: third, assignment_name: 'Homework 3', due: '2099-10-20', release: '2099-10-11',
+  });
+  assert.deepEqual(released(), ['2099-10-01', '2099-10-02', '2099-10-11']);
+  await call('PUT', { ...form, course_id: course.course_id, release_source: 'website' });
+  assert.deepEqual(released(), ['2099-10-08', null, '2099-10-11'], 'a typed release date stays');
+});
+
+test('a suggested release date is used once the instructor publishes it, unless it was removed', async () => {
+  const db = makeDb();
+  const day = offset => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+  const item = (letter, title, extra) => ({
+    id: letter.repeat(32), title, due: day(30), html_url: 'https://cs.example.edu/', source: 'website', resources: [], ...extra,
+  });
+  const suggest = date => ({ release_suggestion: { date, text: 'Fri 9/4 | Released' } });
+  const call = async (method, body, website = {}) => {
+    const res = makeRes();
+    await handler({ method, body }, res, {
+      verifyUserAuth: authorized, getDb: () => db,
+      importCourseWebsite: async url => ({ ...await emptyWebsiteImport(url), assignments: website.items || [] }),
+    });
+    return res;
+  };
+  const create = items => call('POST', {
+    course_name: 'CS 9', term: 'Fall 2026', course_website_url: 'https://cs.example.edu/', release_reminder: true,
+  }, { items });
+  for (const bad of [day(30), day(31), 'soon', undefined]) {
+    assert.notEqual((await create([item('a', 'Project 1', suggest(bad))])).statusCode, 200, `refused: ${bad}`);
+  }
+  const made = await create([
+    item('a', 'Project 1', suggest(day(10))), item('b', 'Project 2', suggest(day(11))), item('c', 'Project 3', suggest(day(12))),
+  ]);
+  assert.equal(made.statusCode, 200, JSON.stringify(made.body));
+  const course_id = made.body.course.course_id;
+  const answer = (letter, accept, release, in_review) => call('PUT', {
+    action: 'answer_release_suggestion', course_id, assignment_id: letter.repeat(32), accept, release, in_review,
+  });
+  const listed = async list => Object.fromEntries((await call('GET')).body.courses[0][list]
+    .map(a => [a.assignment_name, [a.release || null, a.release_suggestion?.date || null]]));
+
+  assert.equal((await answer('a', true, day(9), true)).statusCode, 409, 'only the date that was shown');
+  assert.equal((await answer('a', undefined, day(10), true)).statusCode, 400);
+  assert.equal((await answer('a', true, day(10), true)).body.release, day(10));
+  assert.equal((await answer('b', false, day(11), true)).body.release, null);
+  assert.deepEqual(await listed('pending_assignments'), {
+    'Project 1': [day(10), null], 'Project 2': [null, null], 'Project 3': [null, day(12)],
+  });
+
+  const published = await call('PUT', { action: 'finalize', course_id, approved_assignment_ids: ['a', 'b', 'c'].map(l => l.repeat(32)) });
+  assert.equal(published.statusCode, 200, JSON.stringify(published.body));
+  const students = () => Object.fromEntries([...db._docs].filter(([key]) => key.startsWith('deadlines/'))
+    .map(([, d]) => [d.assignment_name, [d.release?.slice(0, 10) || null, d.release_notice]]));
+  // Publishing what review showed is the approval.
+  assert.deepEqual(students(), { 'Project 1': [day(10), day(10)], 'Project 2': [null, null], 'Project 3': [day(12), day(12)] });
+  assert.deepEqual((await listed('assignments'))['Project 3'], [day(12), null]);
+
+  // The same for an item, or a version of one, found by a later sync. One cleared with Edit stays cleared.
+  const staged = (id, extra) => db._docs.set(`instructor_course_assignment_reviews/uid-1__${course_id}__${id}`, {
+    owner_uid: 'uid-1', course_id, assignment_id: id, assignment_name: `Project ${id}`, due: day(30), source: 'website',
+    html_url: '', resources: [], review_reasons: [], ...extra,
+  });
+  staged('4', suggest(day(13)));
+  staged('5', suggest(day(13)));
+  staged('6', { due: null, merged_versions: [
+    { assignment_name: 'Project 6 Report', due: day(29), source: 'website', html_url: '', ...suggest(day(14)) },
+    { assignment_name: 'Project 6 Code', due: day(30), source: 'website', html_url: '' },
+  ] });
+  assert.equal((await call('PUT', {
+    action: 'update_synced_assignment', course_id, assignment_id: '5', assignment_name: 'Project 5', due: day(30), release: '',
+  })).statusCode, 200);
+  const added = await call('PUT', { action: 'review_synced_assignments', course_id, approved_assignment_ids: ['4', '5', '6#v0'] });
+  assert.equal(added.statusCode, 200, JSON.stringify(added.body));
+  const { 'Project 4': four, 'Project 5': five, 'Project 6 Report': six } = await listed('assignments');
+  assert.deepEqual([four, five, six], [[day(13), null], [null, null], [day(14), null]]);
+});
+
+test('a second course can use a Gradescope ID only while the local testing switch is on', async t => {
+  t.after(() => { delete process.env.ALLOW_DUPLICATE_GRADESCOPE_ID; });
+  const db = makeDb();
+  const create = async course_name => {
+    const res = makeRes();
+    await handler({ method: 'POST', body: { course_name, term: 'Fall 2026', gradescope_url: '12345' } }, res, {
+      verifyUserAuth: authorized, getDb: () => db,
+      importCourse: async id => ({ course_id: id, course_url: '', assignments: [] }),
+    });
+    return res;
+  };
+  assert.equal((await create('CS 1')).statusCode, 200);
+  assert.equal((await create('CS 2')).statusCode, 409);
+  process.env.ALLOW_DUPLICATE_GRADESCOPE_ID = 'true';
+  const claim = structuredClone(db._docs.get('gradescope_course_ids/12345'));
+  const copy = await create('CS 2');
+  assert.equal(copy.statusCode, 200, JSON.stringify(copy.body));
+  assert.deepEqual(db._docs.get('gradescope_course_ids/12345'), claim, 'the first course keeps its claim');
+  process.env.ALLOW_DUPLICATE_GRADESCOPE_ID = 'false';
+  assert.equal((await create('CS 3')).statusCode, 409);
+});
+
+test('any term gives a course code its term', () => {
+  const codes = {
+    'Fall 2026': 'FA26', 'Spring 2027': 'SP27', 'Summer 2027': 'SU27', 'Winter 2027': 'WI27', 'Autumn 2026': 'AU26',
+    "autumn '26": 'AU26', WI27: 'WI27', Fall2026: 'FA26', 'Winter Quarter 2027': 'WI27', 'Fall Semester, 2026': 'FA26',
+    'Summer Session A 2027': 'SU27', 'Summer 1 2027': 'SU27', '2027 Winter': 'WI27',
+    '2026-27 Winter': 'WI27', 'Fall 2026-2027': 'FA26', 'Fall 2099': 'FA99',
+    'J-Term 2027': 'J27', 'Intersession 2027': 'IN27', 'Michaelmas 2026': 'MI26', 2027: '27',
+    f26: 'FA26', F26: 'FA26', 'f 26': 'FA26', s27: 'SP27', w27: 'WI27', fa26: 'FA26', fall26: 'FA26', 'fal 2026': 'FA26',
+    // Without a (whole) year: the season that is on now or comes next.
+    fall: 'FA26', 'Fall 202': 'FA26', F2: 'FA26', Winter: 'WI27', spring: 'SP27', Summer: 'SU27', Michaelmas: 'MI26',
+    '': null, ' - ': null,
+  };
+  const now = new Date(2026, 11, 31);
+  for (const [term, code] of Object.entries(codes)) assert.equal(termCode(term, now), code, term);
+  assert.equal(termCode('Spring', new Date(2027, 1, 1)), 'SP27');
+});
+
+test('a name without a course number gives a short, valid code', async () => {
+  const { courseCodeBase, normalizeCourseCode } = await import('./studentRecords.js');
+  for (const [name, code] of Object.entries({
+    'CS 70: Discrete Math': 'CS70', 'Intro to Biology': 'BIOLOGY', 'Introduction to Computer Science': 'COMPUTER',
+    'Discrete Math': 'DISCRETEMATH', 'Intro': 'INTRO', '61C': 'COURSE61C', '': 'COURSE', '微积分': 'COURSE',
+  })) {
+    assert.equal(courseCodeBase(name), code, name);
+    assert.equal(normalizeCourseCode(code), code);
+  }
+});
+
+test('deleting a course frees its code, and a taken code comes with a free one', async () => {
+  const db = makeDb();
+  const call = async (method, body) => {
+    const res = makeRes();
+    await handler({ method, body, query: {} }, res, { verifyUserAuth: authorized, getDb: () => db });
+    return res;
+  };
+  const create = name => call('POST', { course_name: name, term: 'Fall 2099' });
+  const status = (course_code, term) => call('PUT', { action: 'course_code_status', course_code, term }).then(res => res.body);
+  const first = await create('CS 70');
+  assert.equal(first.body.course.course_code, 'CS70-FA99');
+  assert.equal((await status('CS70-FA99', 'Fall 2099')).suggested, 'CS70-FA99-2');
+  assert.equal((await status('cs61c', 'f99')).suggested, 'CS61C-FA99');
+  assert.equal((await status('CS70-SP99', 'Fall 2099')).suggested, undefined);
+
+  const removed = await call('DELETE', { course_id: first.body.course.course_id });
+  assert.equal(removed.statusCode, 200, JSON.stringify(removed.body));
+  assert.equal((await status('CS70-FA99', 'Fall 2099')).available, true);
+  assert.equal((await create('CS 70')).body.course.course_code, 'CS70-FA99');
+
+  // A claim left by a course deleted before codes were freed doesn't count, unless a student still has the code.
+  const old = '2026-01-01T00:00:00.000Z';
+  for (const code of ['CS71-FA99', 'CS72-FA99']) db._docs.set(`course_codes/${code}`, { instructor_course_doc: 'gone', claimed_at: old });
+  db._docs.set('students/a@berkeley.edu', { course_codes: ['CS72-FA99'] });
+  assert.equal((await create('CS 71')).body.course.course_code, 'CS71-FA99');
+  assert.equal((await create('CS 72')).body.course.course_code, 'CS72-FA99-2');
+  // One made just now belongs to a course that is still being saved.
+  db._docs.set('course_codes/CS73-FA99', { instructor_course_doc: 'saving', claimed_at: new Date().toISOString() });
+  assert.equal((await create('CS 73')).body.course.course_code, 'CS73-FA99-2');
+});
+
+// A published course with one website assignment, and helpers to sync, act on and read it.
+async function courseWithResources(resources = []) {
+  const db = makeDb();
+  const url = 'https://bio.example.edu/';
+  const deps = { verifyUserAuth: authorized, getDb: () => db };
+  const homework = { id: 'a'.repeat(32), title: 'Homework 1', due: '2026-09-15', html_url: url, source: 'website', resources };
+  const site = (assignments, extra = {}) => async () => ({
+    course_url: url, pages_crawled: 1, candidates_reviewed: 1, assignments, ...extra,
+  });
+  const send = async (body, more = {}) => {
+    const res = makeRes();
+    await handler({ method: body.action ? 'PUT' : 'POST', body }, res, { ...deps, ...more });
+    return res;
+  };
+  const created = await send(
+    { course_name: 'Biology 1', course_code: 'BIO1', term: 'Fall 2026', course_website_url: url },
+    { importCourseWebsite: site([homework]) },
+  );
+  const courseId = created.body.course.course_id;
+  const published = await send({ action: 'finalize', course_id: courseId, approved_assignment_ids: [homework.id] });
+  assert.equal(published.statusCode, 200);
+  return {
+    db, homework, courseId, send,
+    sync: (assignments, extra) => send(
+      { action: 'sync_course_website', course_id: courseId }, { importCourseWebsite: site(assignments, extra) },
+    ),
+    course: async () => {
+      const res = makeRes();
+      await handler({ method: 'GET' }, res, deps);
+      return res.body.courses[0];
+    },
+    studentResources: () => [...db._docs].filter(([key]) => key.startsWith('assignment_resources/')).map(([, data]) => data)
+      .sort((a, b) => a.position - b.position),
+    studentLinks: () => [...db._docs].filter(([key]) => key.startsWith('assignment_resources/')).map(([, data]) => data.link).sort(),
+  };
+}
+const reading = (name, link, type = 'Reading') => ({ resource_name: name, resource_type: type, link });
+const CELLS = reading('Ch 1: Cells', 'https://bio.example.edu/ch1');
+const LECTURE = reading('Lecture 1: Cells', 'https://youtu.be/cells', 'Video');
+
+test('resources found for a published assignment wait for the instructor', async () => {
+  const page = await courseWithResources();
+  const synced = await page.sync([{ ...page.homework, resources: [CELLS, LECTURE] }]);
+  assert.equal(synced.statusCode, 200);
+  assert.equal(synced.body.course.new_assignment_count, 0);
+  assert.equal(synced.body.course.found_resource_count, 2);
+  let [assignment] = (await page.course()).assignments;
+  assert.deepEqual(assignment.resources, []);
+  assert.deepEqual(assignment.suggested_resources, [CELLS, LECTURE]);
+  assert.deepEqual(page.studentLinks(), []);
+
+  // One is approved; an address that was never found is ignored.
+  const reviewed = await page.send({
+    action: 'review_found_resources', course_id: page.courseId,
+    approved_resources: [{ assignment_id: page.homework.id, links: [LECTURE.link, 'https://evil.example/'] }],
+  });
+  assert.equal(reviewed.statusCode, 200);
+  assert.equal(reviewed.body.course.added_count, 1);
+  [assignment] = (await page.course()).assignments;
+  assert.deepEqual(assignment.resources, [LECTURE]);
+  assert.deepEqual(assignment.suggested_resources, []);
+  assert.deepEqual(page.studentLinks(), [LECTURE.link]);
+
+  // The one left out is not offered again.
+  const again = await page.sync([{ ...page.homework, resources: [CELLS, LECTURE] }]);
+  assert.equal(again.body.course.found_resource_count, 0);
+});
+
+test('a sync whose resource search was cut short keeps what was already waiting', async () => {
+  const page = await courseWithResources();
+  await page.sync([{ ...page.homework, resources: [CELLS] }]);
+  const cut = await page.sync([page.homework], { resources_finished: false });
+  assert.equal(cut.body.course.found_resource_count, 1);
+  assert.equal(cut.body.course.website_resources_finished, false);
+  assert.equal((await page.course()).website_resources_finished, false);
+  // A finished search replaces them.
+  const full = await page.sync([{ ...page.homework, resources: [LECTURE] }], { resources_finished: true });
+  assert.equal(full.body.course.found_resource_count, 1);
+  const course = await page.course();
+  assert.deepEqual(course.assignments[0].suggested_resources, [LECTURE]);
+  assert.equal(course.website_resources_finished, true);
+});
+
+test('a link removed in Edit is not offered again, and one added there stops waiting', async () => {
+  const page = await courseWithResources([CELLS]);
+  await page.sync([{ ...page.homework, resources: [CELLS, LECTURE] }]);
+  const edited = await page.send({
+    action: 'update_assignment', course_id: page.courseId, assignment_id: page.homework.id,
+    assignment_name: 'Homework 1', due: '2026-09-15', resources: [LECTURE],
+  });
+  assert.equal(edited.statusCode, 200);
+  assert.deepEqual((await page.course()).assignments[0].suggested_resources, []);
+  const synced = await page.sync([{ ...page.homework, resources: [CELLS, LECTURE] }]);
+  assert.equal(synced.body.course.found_resource_count, 0);
+  assert.deepEqual((await page.course()).assignments[0].resources, [LECTURE]);
+});
+
+test('an assignment the website links later is the same assignment, not a new one', async () => {
+  const page = await courseWithResources();
+  const linked = { ...page.homework, id: 'b'.repeat(32), html_url: 'https://bio.example.edu/hw1/', resources: [CELLS] };
+  const synced = await page.sync([linked]);
+  assert.equal(synced.body.course.new_assignment_count, 0);
+  assert.equal(synced.body.course.found_resource_count, 1);
+  // Due another day, it is shown for review.
+  const moved = await page.sync([{ ...linked, id: 'c'.repeat(32), due: '2026-09-22' }]);
+  assert.equal(moved.body.course.new_assignment_count, 1);
+});
+
+test('reviewing found resources needs a valid list and the instructor’s own course', async () => {
+  const page = await courseWithResources();
+  for (const approved of [undefined, 'all', [{ assignment_id: 1, links: [] }], [{ assignment_id: 'x', links: [5] }]]) {
+    const res = await page.send({ action: 'review_found_resources', course_id: page.courseId, approved_resources: approved });
+    assert.equal(res.statusCode, 400);
+  }
+  const other = await page.send({ action: 'review_found_resources', course_id: 'not-mine', approved_resources: [] });
+  assert.equal(other.statusCode, 404);
+});
+
+test('resources reach students in the order of the instructor’s list, and added ones join the count', async () => {
+  const lecture = n => reading(`Lecture ${n}: Topic`, `https://bio.example.edu/l${n}`, 'Link');
+  const page = await courseWithResources([lecture(9), lecture(11)]);
+  await page.sync([{ ...page.homework, resources: [CELLS, lecture(8), lecture(9), lecture(10), lecture(11)] }]);
+  const waiting = (await page.course()).assignments[0].suggested_resources;
+  const reviewed = await page.send({
+    action: 'review_found_resources', course_id: page.courseId,
+    approved_resources: [{ assignment_id: page.homework.id, links: waiting.map(resource => resource.link) }],
+  });
+  const names = (await page.course()).assignments[0].resources.map(resource => resource.resource_name);
+  assert.deepEqual(names, [...[8, 9, 10, 11].map(n => `Lecture ${n}: Topic`), CELLS.resource_name]);
+  assert.deepEqual(reviewed.body.course.assignments[0].resources.map(resource => resource.resource_name), names);
+  assert.deepEqual(page.studentResources().map(resource => resource.resource_name), names);
+});
+
+test('two resources with one name both reach students', async () => {
+  const slides = reading('Lecture 1: Cells', 'https://bio.example.edu/l1.pdf', 'Slides');
+  const page = await courseWithResources([LECTURE, slides]);
+  assert.deepEqual(page.studentLinks(), [slides.link, LECTURE.link].sort());
 });

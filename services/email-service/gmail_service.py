@@ -112,6 +112,19 @@ def extract_assignment_code(assignment_name: str) -> str:
     return code if code else assignment_name
 
 
+def _as_listed(docs) -> List[Dict[str, Any]]:
+    """The resources in the order the instructor's list has them.
+
+    Firestore returns them by name, "Lecture 10" before "Lecture 9". Courses kept in a
+    spreadsheet have no positions and stay in that order.
+    """
+    found = sorted((doc.to_dict() for doc in docs), key=lambda data: data.get("position") or 0)
+    return [
+        {k: v for k, v in data.items() if k in ("resource_type", "resource_name", "link")}
+        for data in found
+    ]
+
+
 def fetch_assignment_resources(
     assignment_code: str,
     course_code: str = "",
@@ -143,10 +156,7 @@ def fetch_assignment_resources(
             query = query.where("course_code", "==", course_code)
 
         docs = query.stream()
-        resources = [
-            {k: v for k, v in doc.to_dict().items() if k in ("resource_type", "resource_name", "link")}
-            for doc in docs
-        ]
+        resources = _as_listed(docs)
 
         # Fallback: try matching by assignment_name (e.g. "Homework 5") when code
         # lookup ("HW05") returns nothing — handles cases where the CSV carries the
@@ -155,10 +165,7 @@ def fetch_assignment_resources(
             name_query = db.collection("assignment_resources").where("assignment_name", "==", assignment_code)
             if course_code:
                 name_query = name_query.where("course_code", "==", course_code)
-            resources = [
-                {k: v for k, v in doc.to_dict().items() if k in ("resource_type", "resource_name", "link")}
-                for doc in name_query.stream()
-            ]
+            resources = _as_listed(name_query.stream())
 
         if resources:
             logger.info(

@@ -25,6 +25,7 @@ import resourcesGetHandler from './api/resources/get.js';
 import completedAssignmentsHandler from './api/assignments/completed.js';
 import instructorCoursesHandler from './api/instructor/courses.js';
 import instructorProfileHandler from './api/instructor/profile.js';
+import instructorPeopleHandler from './api/instructor/people.js';
 
 // Canvas integration handlers
 import canvasAuthHandler from './api/canvas/auth.js';
@@ -48,6 +49,7 @@ import adminDeadlinesHandler from './api/admin/deadlines.js';
 import adminResourcesHandler from './api/admin/resources.js';
 import adminDeliveryLogsHandler from './api/admin/delivery-logs.js';
 import adminStudyHandler from './api/admin/study.js';
+import adminInstructorsHandler from './api/admin/instructors.js';
 
 // Study-gating handlers
 import studyStatusHandler from './api/study/status.js';
@@ -194,7 +196,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (urlPath === '/api/account/role' && ['GET', 'PUT'].includes(req.method)) {
+  if (urlPath === '/api/account/role' && ['GET', 'PUT', 'POST'].includes(req.method)) {
     let body = '';
     req.on('data', chunk => { body += chunk.toString(); });
     req.on('end', async () => {
@@ -382,6 +384,7 @@ const server = http.createServer(async (req, res) => {
     // Parse body for POST/PUT/DELETE
     const parseBody = () => new Promise((resolve) => {
       let body = '';
+      req.setEncoding('utf8'); // an accented name can be split between two chunks
       req.on('data', chunk => body += chunk.toString());
       req.on('end', () => resolve(body ? JSON.parse(body) : {}));
     });
@@ -410,6 +413,13 @@ const server = http.createServer(async (req, res) => {
       if (urlPath === '/api/admin/delivery-logs' && req.method === 'GET') {
         const mockReq = { method: req.method, query: queryParams, headers: { authorization: req.headers.authorization } };
         await adminDeliveryLogsHandler(mockReq, mockRes);
+        return;
+      }
+
+      if (urlPath === '/api/admin/instructors') {
+        const body = ['POST', 'DELETE'].includes(req.method) ? await parseBody() : {};
+        const mockReq = { method: req.method, query: queryParams, body, headers: { authorization: req.headers.authorization } };
+        await adminInstructorsHandler(mockReq, mockRes);
         return;
       }
 
@@ -549,6 +559,32 @@ const server = http.createServer(async (req, res) => {
         await instructorProfileHandler(mockReq, mockRes);
       } catch (error) {
         console.error('Instructor profile route failed:', error);
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Request body must be valid JSON' }));
+      }
+    });
+    return;
+  }
+
+  if (urlPath === '/api/instructor/people' && ['GET', 'POST', 'DELETE'].includes(req.method)) {
+    let body = '';
+    req.setEncoding('utf8'); // an accented name can be split between two chunks
+    req.on('data', chunk => { body += chunk.toString(); });
+    req.on('end', async () => {
+      try {
+        const mockReq = {
+          method: req.method,
+          query: Object.fromEntries(new URLSearchParams(queryString)),
+          body: body ? JSON.parse(body) : {},
+          headers: { authorization: req.headers.authorization },
+        };
+        const mockRes = {
+          status: code => { res.statusCode = code; return mockRes; },
+          json: data => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(data)); },
+        };
+        await instructorPeopleHandler(mockReq, mockRes);
+      } catch (error) {
+        console.error('Course people route failed:', error);
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'Request body must be valid JSON' }));
       }

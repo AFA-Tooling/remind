@@ -13,26 +13,32 @@ function makeRes() {
   return res;
 }
 
-function makeDb(role = 'instructor') {
+function makeDb(role = 'instructor', student = null) {
   const profiles = new Map([['uid-1', { role }]]);
+  const students = new Map(student ? [['instructor1@berkeley.edu', student]] : []);
+  const none = new Map();
+  const collections = { user_profiles: profiles, students, instructor_allowlist: none, instructor_course_staff: none };
   return {
     collection(name) {
-      assert.equal(name, 'user_profiles');
+      const docs = collections[name];
+      assert.ok(docs, `unexpected collection ${name}`);
       return {
+        where: () => ({ get: async () => ({ docs: [] }) }),
         doc(id) {
           return {
             async get() {
-              const profile = profiles.get(id);
-              return { exists: !!profile, data: () => profile };
+              const value = docs.get(id);
+              return { exists: !!value, data: () => value };
             },
             async set(value, options = {}) {
-              profiles.set(id, options.merge ? { ...profiles.get(id), ...value } : value);
+              docs.set(id, options.merge ? { ...docs.get(id), ...value } : value);
             },
           };
         },
       };
     },
     _profiles: profiles,
+    _students: students,
   };
 }
 
@@ -90,4 +96,24 @@ test('an instructor role that is not on INSTRUCTOR_EMAILS is refused on every re
     assert.equal(putRes.statusCode, 403);
   }
   assert.equal(db._profiles.get('uid-1').preferred_first_name, undefined);
+});
+
+test('someone who is also a student has one name for both', async () => {
+  const db = makeDb('instructor', { preferred_first_name: 'Sam', email_pref: true });
+  const deps = { verifyUserAuth: authorized, getDb: () => db };
+  const before = makeRes();
+  await handler({ method: 'GET' }, before, deps);
+  assert.equal(before.body.preferred_first_name, 'Sam');
+
+  const saved = makeRes();
+  await handler({ method: 'PUT', body: { preferred_first_name: 'Alex' } }, saved, deps);
+  assert.equal(saved.statusCode, 200);
+  assert.deepEqual(db._students.get('instructor1@berkeley.edu'), { preferred_first_name: 'Alex', email_pref: true });
+});
+
+test('an instructor who is not a student gets no student record', async () => {
+  const db = makeDb();
+  const deps = { verifyUserAuth: authorized, getDb: () => db };
+  await handler({ method: 'PUT', body: { preferred_first_name: 'Alex' } }, makeRes(), deps);
+  assert.equal(db._students.size, 0);
 });

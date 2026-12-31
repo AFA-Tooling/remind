@@ -162,6 +162,11 @@ export default async function handler(req, res, deps = {}) {
 
     // Document ID = email — set(merge:true) acts as upsert
     await docRef.set(studentData, { merge: true });
+    // The same name shows if they switch to their instructor role.
+    if (authResult.uid) {
+      await db.collection('user_profiles').doc(authResult.uid)
+        .set({ preferred_first_name: preferredFirstName || null }, { merge: true });
+    }
     const saved = (await docRef.get()).data();
 
     // Send welcome email on first settings save with email enabled.

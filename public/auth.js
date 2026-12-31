@@ -54,7 +54,7 @@ class FirebaseAuth {
         });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || 'Could not load account role');
-        // Only approved accounts (INSTRUCTOR_EMAILS) are offered the instructor role.
+        // On the instructor list, or on a course's staff.
         this.canBeInstructor = data.can_be_instructor === true;
         return data.role;
     }
@@ -74,6 +74,7 @@ class FirebaseAuth {
         if (!response.ok) {
             const error = new Error(data.error || 'Could not save account role');
             error.code = data.code;
+            error.requested = data.requested === true;
             throw error;
         }
         if (role === 'student') {
@@ -84,6 +85,20 @@ class FirebaseAuth {
             }
         }
         return data.role;
+    }
+
+    // Asks an admin to add this account to the instructor list.
+    async requestInstructorAccess(note) {
+        const token = await this.getToken();
+        if (!token) throw new Error('Not authenticated');
+        const response = await fetch('/api/account/role', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+            body: JSON.stringify({ note }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Could not send your request. Please try again.');
+        return data;
     }
 
     async registerStudent() {

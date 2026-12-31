@@ -4,11 +4,22 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { getDb } from '../firestore.js';
 import { verifyUserAuth } from '../auth/verifyUser.js';
-import { instructorAccessError } from '../account/instructorAccess.js';
+import { instructorAccess } from '../account/instructorAccess.js';
+import { WAITING_ROSTERS, coursePeopleDocs, manualStudents, runsCourse } from './staff.js';
 import {
   DIFFERENT_DAYS_NOTE,
+  addResources,
   combineSourceAssignments,
+  dateSources,
+  dismissedByEdit,
   dueDay,
+  inCourseZone,
+  linkKey,
+  mergeResources,
+  missingResources,
+  RELEASE_SOURCES,
+  releaseFields,
+  withCourseRelease,
   mergeDuplicateReviewItems,
   outsideTermChecker,
   publishedNameReasons,
@@ -21,17 +32,23 @@ import {
   claimSuggestedCode,
   codeInUse,
   ensureCourseCode,
+  freeCodeLike,
   normalizeCourseCode,
   suggestCourseCode,
   publishCourseToStudents,
   publishedAssignments,
   releaseGradescopeId,
+  releaseCode,
   removeCourseFromStudents,
   submissionTargets,
+  addToCourseRoster,
+  markOnGradescope,
   syncCourseRoster,
   syncCourseSubmissions,
+  withManualStudents,
 } from './studentRecords.js';
-import { assignmentTypeFor, assignmentTypes, loadCoursesConfig } from '../../shared/courses.js';
+import { assignmentTypeFor, assignmentTypes, customType, loadCoursesConfig } from '../../shared/courses.js';
+import { validTimeZone } from '../../shared/timeZones.js';
 
 // Legacy review notes, cleaned up when courses are listed.
 const RETIRED_REASON = /^Same name as |^Due \d{4}-\d{2}-\d{2}, which is outside /;
@@ -39,7 +56,7 @@ const OLD_DISAGREEMENT_NOTE = /^Versions are due on different days \(.*\)\. Chec
 const LISTED_DAYS_NOTE = /^Versions are due on different days \(.*\)\. Use Edit to choose the due date\.$/;
 
 /** Merges staged versions of one deadline ("Lab 2: Code", "Lab 2: Conceptual") into one item. */
-async function mergeStagedDuplicates(db, course, reviewDocs) {
+async function mergeStagedDuplicates(db, course, reviewDocs, published = []) {
   const docById = new Map(reviewDocs.map(doc => [String(doc.data().assignment_id), doc]));
   const upgraded = new Set();
   const items = reviewDocs.map(doc => {
@@ -71,10 +88,11 @@ async function mergeStagedDuplicates(db, course, reviewDocs) {
         : reason)),
     };
   });
-  const { items: merged, mergedIds, removedIds } = mergeDuplicateReviewItems(
+  const { items: merged, mergedIds, removedIds } = inCourseZone(course, () => mergeDuplicateReviewItems(
     items,
     outsideTermChecker(course.course_website_term || course.term, course.course_website_url),
-  );
+    published,
+  ));
   if (!mergedIds.length && !upgraded.size) return merged;
   const mergedSet = new Set([...mergedIds, ...upgraded]);
   const writes = [
@@ -96,7 +114,8 @@ const ROSTER_SCRIPT = path.resolve(__dirname, '../../../gradesync_input/course_r
 const WEBSITE_IMPORT_SCRIPT = path.resolve(__dirname, '../../../gradesync_input/website_import.py');
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const IMPORT_TIMEOUT_MS = 90 * 1000;
-const WEBSITE_IMPORT_TIMEOUT_MS = 240 * 1000;
+// Longer than the script's own time budget (website_import.py), shorter than Cloud Run's 600 s.
+const WEBSITE_IMPORT_TIMEOUT_MS = 470 * 1000;
 
 function parseCourseId(input) {
   const value = String(input || '').trim();
@@ -145,6 +164,13 @@ function parseAssignmentResources(input) {
   return resources;
 }
 
+/** A suggested release date: a day before the item is due, and the page text it was read from. */
+function validReleaseSuggestion({ release, release_suggestion: suggestion, due }) {
+  return !release && Boolean(due) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(suggestion?.date) && suggestion.date < due &&
+    typeof suggestion.text === 'string' && suggestion.text.length <= 400;
+}
+
 function validWebsiteImport(imported) {
   if (!imported ||
       !Number.isInteger(imported.pages_crawled) ||
@@ -170,13 +196,15 @@ function validWebsiteImport(imported) {
     assignment.title.trim().length > 0 &&
     assignment.title.length <= 100 &&
     (assignment.due === null || /^\d{4}-\d{2}-\d{2}$/.test(assignment.due)) &&
+    (assignment.release === undefined || /^\d{4}-\d{2}-\d{2}$/.test(assignment.release)) &&
+    (assignment.release_suggestion === undefined || validReleaseSuggestion(assignment)) &&
     typeof assignment.html_url === 'string' &&
     assignment.html_url.trim().length > 0 &&
     assignment.html_url.length <= 2048 &&
     parseCourseWebsiteUrl(assignment.html_url) !== null &&
     assignment.source === 'website' &&
     parseAssignmentResources(assignment.resources) !== null
-  );
+  ) && (imported.resources_finished === undefined || typeof imported.resources_finished === 'boolean');
 }
 
 const PROGRESS_PREFIX = '[progress] ';
@@ -410,9 +438,12 @@ function sourceSyncErrorResponse(res, error, { timeoutMessage, fallbackMessage }
 export async function refreshCourseRoster(db, courseDoc, importRoster = runGradescopeRoster) {
   const course = courseDoc.data();
   const courseCode = await ensureCourseCode(db, courseDoc);
-  const targets = submissionTargets(courseCode, await publishedAssignments(db, course));
+  const targets = submissionTargets(courseCode, await publishedAssignments(db, course), course);
   const roster = await importRoster(String(course.gradescope_course_id), [...targets.keys()]);
-  const { emails, ...summary } = await syncCourseRoster(db, courseCode, roster.students);
+  // Read after the (slow) import, so a student added by hand meanwhile is kept too.
+  const byHand = await manualStudents(db, courseDoc.id);
+  const { emails, ...summary } = await syncCourseRoster(db, courseCode, withManualStudents(roster.students, byHand));
+  await markOnGradescope(db, courseDoc.id, byHand, roster.students);
   summary.submissions = await syncCourseSubmissions(
     db, courseCode, Array.isArray(roster.submissions) ? roster.submissions : [], targets, emails,
   );
@@ -420,7 +451,34 @@ export async function refreshCourseRoster(db, courseDoc, importRoster = runGrade
     roster_synced_at: new Date().toISOString(),
     roster_student_count: summary.students,
   }, { merge: true });
+  await db.collection(WAITING_ROSTERS).doc(courseDoc.id).delete();
   return summary;
+}
+
+/**
+ * Keeps Gradescope's students of a course that isn't published yet, for its staff to see.
+ * Nobody is enrolled: publishing reads Gradescope again and puts them on class_roster.
+ */
+async function saveWaitingRoster(db, courseDoc, importRoster) {
+  const { owner_uid: ownerUid, course_id: courseId, gradescope_course_id: gradescopeId } = courseDoc.data();
+  const roster = await importRoster(String(gradescopeId), []);
+  const students = roster.students.map(({ name, email }) => ({ name: name || '', email }));
+  await db.collection(WAITING_ROSTERS).doc(courseDoc.id).set({
+    course_doc: courseDoc.id, course_id: courseId, owner_uid: ownerUid, gradescope_course_id: gradescopeId,
+    students, synced_at: new Date().toISOString(),
+  });
+  await markOnGradescope(db, courseDoc.id, await manualStudents(db, courseDoc.id), students);
+  return { students: students.length, waiting: true };
+}
+
+/**
+ * Puts a published course's hand-added students on its roster. Students added before the
+ * course was published wait for this, so nobody is in a course that isn't out yet.
+ */
+export async function addManualStudentsToRoster(db, courseDoc) {
+  const byHand = await manualStudents(db, courseDoc.id);
+  if (byHand.length) await addToCourseRoster(db, await ensureCourseCode(db, courseDoc), byHand);
+  await db.collection(WAITING_ROSTERS).doc(courseDoc.id).delete();
 }
 
 export function rosterErrorMessage(error) {
@@ -429,10 +487,11 @@ export function rosterErrorMessage(error) {
     : 'AutoRemind couldn’t read this course’s students from Gradescope. Please try syncing again later.';
 }
 
-/** A type id from the shared list, or null (then the item's title decides). */
+/** A type from the shared list or one the instructor typed in, or null (then the item's title decides). */
 function validCategory(input) {
-  const id = String(input || '').trim().toLowerCase();
-  return id && assignmentTypeFor('', id) === id ? id : null;
+  const given = String(input || '').trim();
+  const type = assignmentTypeFor('', given);
+  return customType(given) || type === given.toLowerCase() ? type : null;
 }
 
 const COURSE_CODE_FORMAT_MESSAGE =
@@ -442,15 +501,55 @@ function courseCodeTakenMessage(code) {
   return `The course code ${code} is already used by another course. Choose a different one.`;
 }
 
-/** Fields recording which source assignments a combined item stands for. */
+/**
+ * A due date from the assignment form: "YYYY-MM-DD", or "YYYY-MM-DDTHH:MM" in
+ * the course's time zone. A day alone is due at 23:59:59 (see toDeadlineDue), so 23:59 is
+ * saved as just the day. Null if it isn't a date.
+ */
+function parseDueInput(input) {
+  const match = /^(\d{4}-\d{2}-\d{2})(?:T((?:[01]\d|2[0-3]):[0-5]\d))?$/.exec(String(input || '').trim());
+  if (!match) return null;
+  return match[2] && match[2] !== '23:59' ? `${match[1]}T${match[2]}:00` : match[1];
+}
+
+/**
+ * The release date from the assignment form: { value } with "YYYY-MM-DD", or null when
+ * cleared; {} when the form didn't send one; { error } when it can't be used.
+ */
+function parseReleaseInput(input, due) {
+  if (input === undefined) return {};
+  const value = String(input || '').trim();
+  if (!value) return { value: null };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value))) return { error: 'Enter a valid release date.' };
+  if (value > dueDay(due)) return { error: 'The release date can’t be after the due date.' };
+  return { value };
+}
+
+/** The course's reminder switches (off unless turned on), release date source and time zone, when a request has them. */
+function courseOptions(body) {
+  return {
+    ...Object.fromEntries(['release_reminder', 'project_early_reminder']
+      .filter(name => typeof body?.[name] === 'boolean')
+      .map(name => [name, body[name]])),
+    ...(RELEASE_SOURCES.includes(body?.release_source) ? { release_source: body.release_source } : {}),
+    ...(validTimeZone(body?.timezone) ? { timezone: body.timezone } : {}),
+  };
+}
+
+/** Fields carried along with an item: its release date and the source assignments it stands for. */
 function combinedFields(assignment) {
   const ids = Array.isArray(assignment.source_ids) ? assignment.source_ids.map(String) : [];
   const titles = Array.isArray(assignment.combined_titles) ? assignment.combined_titles.map(String) : [];
   const versions = Array.isArray(assignment.merged_versions) ? assignment.merged_versions : [];
   return {
+    ...releaseFields(assignment),
+    ...(assignment.release_edited ? { release_edited: true } : {}),
+    ...(assignment.timezone ? { timezone: assignment.timezone } : {}),
     ...(ids.length ? { source_ids: ids } : {}),
     ...(titles.length ? { combined_titles: titles } : {}),
     ...(versions.length ? { merged_versions: versions } : {}),
+    // Links taken out during review, so later syncs don't offer them again.
+    ...(assignment.dismissed_resources?.length ? { dismissed_resources: assignment.dismissed_resources } : {}),
   };
 }
 
@@ -467,6 +566,12 @@ async function courseUsingGradescopeId(db, gradescopeCourseId, exceptCourseDocId
     .get();
   return snapshot.docs.find(doc => doc.id !== exceptCourseDocId) || null;
 }
+
+/**
+ * For local testing only: lets a new course use a Gradescope ID another course has.
+ * Off unless the server is started with ALLOW_DUPLICATE_GRADESCOPE_ID=true.
+ */
+const duplicateGradescopeIdAllowed = () => process.env.ALLOW_DUPLICATE_GRADESCOPE_ID === 'true';
 
 // One message for everyone; it never reveals which course or instructor has the ID.
 const GRADESCOPE_IN_USE_MESSAGE =
@@ -580,6 +685,7 @@ async function stageImportedCourse(db, uid, imported, metadata) {
       source: assignment.source || 'gradescope',
       resources: Array.isArray(assignment.resources) ? assignment.resources : [],
       ...combinedFields(assignment),
+      ...dateSources(assignment),
       review_reasons: Array.isArray(assignment.review_reasons) ? assignment.review_reasons : [],
     },
   }));
@@ -606,12 +712,14 @@ async function stageImportedCourse(db, uid, imported, metadata) {
     status: 'pending_review',
     synced_at: syncedAt,
     ...(metadata.course_code ? { course_code: metadata.course_code } : {}),
+    ...courseOptions(metadata),
     ...(metadata.course_website_synced_at ? {
       course_website_synced_at: metadata.course_website_synced_at,
       course_website_pages_crawled: metadata.course_website_pages_crawled,
       course_website_pages_skipped: metadata.course_website_pages_skipped,
       course_website_candidates_reviewed: metadata.course_website_candidates_reviewed,
       course_website_term: metadata.course_website_term || null,
+      website_resources_finished: metadata.website_resources_finished !== false,
     } : {}),
   };
   await courseRef.set(course, { merge: true });
@@ -619,8 +727,11 @@ async function stageImportedCourse(db, uid, imported, metadata) {
   return { ...course, pending_assignments: stagedAssignments.map(assignment => assignment.data) };
 }
 
-/** Approved items by ID ("<id>" or "<merged id>#v<n>"); null if any ID is unknown. */
-function approvedReviewItems(approvedIds, stagedById) {
+/**
+ * Approved items by ID ("<id>" or "<merged id>#v<n>"); null if any ID is unknown. Review
+ * shows a suggested release date with the item, so approving the item approves that too.
+ */
+function approvedReviewItems(approvedIds, stagedById, course) {
   const items = [];
   for (const raw of new Set(approvedIds.map(String))) {
     const version = /^(.+)#v(\d+)$/.exec(raw);
@@ -638,8 +749,11 @@ function approvedReviewItems(approvedIds, stagedById) {
       course_id: parent.course_id,
       assignment_id: `${version[1]}-v${version[2]}`,
       assignment_name: found.assignment_name,
-      category: assignmentTypeFor(found.assignment_name, found.type),
+      category: assignmentTypeFor(found.assignment_name, found.category || found.type),
       due: found.due || null,
+      ...releaseFields(found),
+      ...(found.release_edited ? { release_edited: true } : {}),
+      ...(found.timezone ? { timezone: found.timezone } : {}),
       html_url: found.html_url || '',
       source: found.source || 'gradescope',
       resources: Array.isArray(found.resources) ? found.resources : [],
@@ -647,7 +761,10 @@ function approvedReviewItems(approvedIds, stagedById) {
       ...(parent.synced_at ? { synced_at: parent.synced_at } : {}),
     });
   }
-  return items;
+  return items.map(item => {
+    const suggested = withCourseRelease(item, course).release_suggestion;
+    return suggested ? { ...item, release: suggested.date, release_edited: true } : item;
+  });
 }
 
 async function finalizeReviewedCourse(db, uid, courseId, approvedAssignmentIds) {
@@ -665,7 +782,7 @@ async function finalizeReviewedCourse(db, uid, courseId, approvedAssignmentIds) 
     .get();
   const stagedDocs = stagedSnapshot.docs.filter(doc => doc.data().course_id === courseId);
   const stagedById = new Map(stagedDocs.map(doc => [String(doc.data().assignment_id), doc]));
-  const approvedItems = approvedReviewItems(approvedAssignmentIds, stagedById);
+  const approvedItems = approvedReviewItems(approvedAssignmentIds, stagedById, courseDoc.data());
   if (!approvedItems) {
     throw new Error('Approved assignment list contains an unknown assignment');
   }
@@ -710,7 +827,7 @@ async function finalizeReviewedCourse(db, uid, courseId, approvedAssignmentIds) 
   return { ...finalized, pending_assignment_count: 0, status: 'finalized' };
 }
 
-async function findOwnedCourse(db, uid, courseId) {
+export async function findOwnedCourse(db, uid, courseId) {
   const directDocRef = db.collection('instructor_courses').doc(`${uid}__${courseId}`);
   const directDoc = await directDocRef.get();
   if (directDoc.exists &&
@@ -730,7 +847,7 @@ async function findOwnedCourse(db, uid, courseId) {
   return snapshot.docs[0] || null;
 }
 
-async function addInstructorCourseAssignment(db, uid, courseId, assignmentName, due, resources = [], category = null) {
+async function addInstructorCourseAssignment(db, uid, courseId, assignmentName, due, resources = [], category = null, release = null, timeZone = null) {
   const courseDoc = await findOwnedCourse(db, uid, courseId);
   if (!courseDoc) return null;
 
@@ -743,6 +860,8 @@ async function addInstructorCourseAssignment(db, uid, courseId, assignmentName, 
     assignment_name: assignmentName,
     category: assignmentTypeFor(assignmentName, category),
     due: due || null,
+    ...(release ? { release } : {}),
+    ...(timeZone ? { timezone: timeZone } : {}),
     html_url: '',
     source: 'instructor',
     resources,
@@ -824,7 +943,15 @@ async function removeInstructorCourseAssignment(db, uid, courseId, assignmentId)
   return { course_id: courseId, removed: true };
 }
 
-async function updateInstructorCourseAssignment(db, uid, courseId, assignmentId, updates, collectionOverride = null) {
+/** What an edit changes. A due date the instructor picked no longer comes from a page of the course website. */
+const editOf = (item, updates) => ({
+  ...updates,
+  ...(item.due_source && updates.due !== undefined && dueDay(updates.due) !== dueDay(item.due) ? { due_source: null } : {}),
+});
+
+async function updateInstructorCourseAssignment(
+  db, uid, courseId, assignmentId, updates, collectionOverride = null, { keepNotes = false } = {},
+) {
   const courseDoc = await findOwnedCourse(db, uid, courseId);
   if (!courseDoc) return null;
 
@@ -842,16 +969,28 @@ async function updateInstructorCourseAssignment(db, uid, courseId, assignmentId,
     const versions = assignmentDoc.data().merged_versions;
     if (!Array.isArray(versions) || !versions[version.index]) return { notFound: true };
     await db.collection(collection).doc(assignmentDoc.id).set({
-      merged_versions: versions.map((item, index) => (index === version.index ? { ...item, ...updates } : item)),
+      merged_versions: versions.map((item, index) => (index === version.index ? { ...item, ...editOf(item, updates) } : item)),
       ...(collection === 'instructor_course_assignment_reviews' ? { instructor_edited: true } : {}),
     }, { merge: true });
     return { course_id: courseId, assignment_id: assignmentId };
   }
 
+  if (updates.resources) {
+    const item = assignmentDoc.data();
+    const kept = new Set(updates.resources.map(resource => linkKey(resource.link)));
+    updates = {
+      ...updates,
+      dismissed_resources: dismissedByEdit(item, updates.resources),
+      ...(item.suggested_resources
+        ? { suggested_resources: item.suggested_resources.filter(resource => !kept.has(linkKey(resource.link))) }
+        : {}),
+    };
+  }
+
   // Editing an item under review is reviewing it: its notes no longer apply, and a
   // later sync keeps it as edited instead of replacing it.
   if (collection === 'instructor_course_assignment_reviews') {
-    updates = { ...updates, review_reasons: [], instructor_edited: true };
+    updates = { ...editOf(assignmentDoc.data(), updates), ...(keepNotes ? {} : { review_reasons: [] }), instructor_edited: true };
   }
   await db.collection(collection).doc(assignmentDoc.id).set(updates, { merge: true });
   return { course_id: courseId, assignment_id: assignmentId };
@@ -865,7 +1004,7 @@ async function reviewSyncedAssignments(db, uid, courseId, approvedIds) {
     .get();
   const stagedDocs = snapshot.docs.filter(doc => doc.data().course_id === courseId);
   const stagedById = new Map(stagedDocs.map(doc => [String(doc.data().assignment_id), doc]));
-  const approved = approvedReviewItems(approvedIds, stagedById);
+  const approved = approvedReviewItems(approvedIds, stagedById, courseDoc.data());
   if (!approved) {
     return { invalid: true };
   }
@@ -892,8 +1031,81 @@ async function reviewSyncedAssignments(db, uid, courseId, approvedIds) {
   return { invalid: true };
 }
 
+/**
+ * Adds the links the instructor approved to their published items. The others found for the
+ * course are dismissed: a later sync doesn't offer them again.
+ */
+async function reviewFoundResources(db, uid, courseId, approved) {
+  const courseDoc = await findOwnedCourse(db, uid, courseId);
+  if (!courseDoc) return null;
+  const snapshot = await db.collection('instructor_course_assignments')
+    .where('owner_uid', '==', uid)
+    .get();
+  let added = 0;
+  const lists = [];
+  for (const doc of snapshot.docs) {
+    const item = doc.data();
+    if (item.course_id !== courseId || !item.suggested_resources?.length) continue;
+    const wanted = new Set((approved.get(String(item.assignment_id)) || []).map(linkKey));
+    // Only what was found for this item can be approved, never an address from the request.
+    const chosen = item.suggested_resources.filter(resource => wanted.has(linkKey(resource.link)));
+    const refused = item.suggested_resources.filter(resource => !wanted.has(linkKey(resource.link)));
+    const resources = addResources(item.resources || [], chosen);
+    added += resources.length - (item.resources || []).length;
+    lists.push({ assignment_id: item.assignment_id, resources });
+    await doc.ref.set({
+      resources,
+      suggested_resources: [],
+      dismissed_resources: [...new Set([
+        ...(item.dismissed_resources || []), ...refused.map(resource => linkKey(resource.link)),
+      ])].slice(-200),
+    }, { merge: true });
+  }
+  return { course_id: courseId, added_count: added, assignments: lists };
+}
+
+/**
+ * Links this sync found for items already published. They wait for the instructor's OK:
+ * what students are sent never changes on its own. Returns how many are waiting.
+ */
+async function suggestResources(publishedDocs, importedAssignments, coveredWebsiteIds, finished) {
+  const docsById = new Map();
+  for (const doc of publishedDocs) {
+    const item = doc.data();
+    for (const id of [item.assignment_id, ...(Array.isArray(item.source_ids) ? item.source_ids : [])]) {
+      docsById.set(String(id), doc);
+    }
+  }
+  const found = new Map(); // published doc -> every resource found for it
+  for (const assignment of importedAssignments) {
+    const ids = [
+      assignment.id,
+      ...(Array.isArray(assignment.source_ids) ? assignment.source_ids : []),
+      ...(coveredWebsiteIds.get(String(assignment.id)) || []),
+    ];
+    for (const doc of new Set(ids.map(id => docsById.get(String(id))).filter(Boolean))) {
+      found.set(doc, mergeResources(found.get(doc) || [], assignment.resources || []));
+    }
+  }
+  let waiting = 0;
+  for (const doc of publishedDocs) {
+    const item = doc.data();
+    const earlier = Array.isArray(item.suggested_resources) ? item.suggested_resources : [];
+    let suggested = missingResources(item, earlier);
+    // A search that was cut short says nothing about the links it didn't get to.
+    if (found.get(doc)?.length) {
+      suggested = missingResources(item, finished ? found.get(doc) : mergeResources(found.get(doc), earlier));
+    }
+    waiting += suggested.length;
+    if (JSON.stringify(suggested) !== JSON.stringify(earlier)) {
+      await doc.ref.set({ suggested_resources: suggested }, { merge: true });
+    }
+  }
+  return waiting;
+}
+
 /** Records the website as a second source on stored items it now also lists. */
-async function recordWebsiteSources(courseDocs, importedAssignments, coveredWebsiteIds) {
+async function recordWebsiteSources(course, courseDocs, publishedIds, importedAssignments, coveredWebsiteIds) {
   const docByAssignmentId = new Map(courseDocs.map(doc => [String(doc.data().assignment_id), doc]));
   const found = new Map(); // stored doc -> { versions, ids } the website adds
   const add = (assignmentId, versions, ids) => {
@@ -911,6 +1123,8 @@ async function recordWebsiteSources(courseDocs, importedAssignments, coveredWebs
           assignment_name: assignment.title,
           due: assignment.due || null,
           source: 'website',
+          ...releaseFields(assignment),
+          ...dateSources(assignment),
           html_url: assignment.html_url || '',
           resources: Array.isArray(assignment.resources) ? assignment.resources : [],
         }], [id]);
@@ -923,7 +1137,9 @@ async function recordWebsiteSources(courseDocs, importedAssignments, coveredWebs
     for (const sourceId of new Set([id, ...ids])) add(sourceId, websiteVersions, ids);
   }
   for (const [doc, { versions, ids }] of found) {
-    const updates = withWebsiteSource(doc.data(), versions, ids);
+    const updates = inCourseZone(course, () => withWebsiteSource(doc.data(), versions, ids));
+    // A published item's links change only with the instructor's OK (see suggestResources).
+    if (updates && publishedIds.has(doc.id)) delete updates.resources;
     if (updates) await doc.ref.set(updates, { merge: true });
   }
 }
@@ -947,6 +1163,7 @@ function replacedBySync(item, refreshSources) {
 
 async function syncInstructorCourse(db, uid, courseDoc, metadata, imported, { refreshSources = [] } = {}) {
   const course = courseDoc.data();
+  const zoned = { ...course, ...metadata }; // a time zone being changed counts already
   const courseId = course.course_id;
   const assignmentCollection = 'instructor_course_assignment_reviews';
   const [assignmentSnapshot, reviewSnapshot] = await Promise.all([
@@ -961,13 +1178,11 @@ async function syncInstructorCourse(db, uid, courseDoc, metadata, imported, { re
   const replacedDocs = courseReviewDocs.filter(doc => replacedBySync(doc.data(), refresh));
   // What was already waiting for review, by name and due day: a re-read item that
   // changed (a corrected date) is new to the instructor; an identical one is not.
-  const reviewSignature = item => `${String(item.assignment_name || '').trim().toLowerCase()}|${dueDay(item.due) || ''}`;
+  const reviewSignature = item => `${String(item.assignment_name || '').trim().toLowerCase()}|${inCourseZone(zoned, () => dueDay(item.due)) || ''}`;
   const replacedSignatures = new Set(replacedDocs.map(doc => reviewSignature(doc.data())));
   const keptReviewDocs = courseReviewDocs.filter(doc => !replacedDocs.includes(doc));
-  const courseDocs = [
-    ...assignmentSnapshot.docs.filter(doc => doc.data().course_id === courseId),
-    ...keptReviewDocs,
-  ];
+  const publishedDocs = assignmentSnapshot.docs.filter(doc => doc.data().course_id === courseId);
+  const courseDocs = [...publishedDocs, ...keptReviewDocs];
   const existingCourseDocs = courseDocs.map(doc => doc.data());
   // Skip only exact ID matches; same-name items are still staged for review.
   const existingIds = new Set(existingCourseDocs.flatMap(data => [
@@ -975,12 +1190,28 @@ async function syncInstructorCourse(db, uid, courseDoc, metadata, imported, { re
     ...(Array.isArray(data.source_ids) ? data.source_ids.map(String) : []),
   ]));
   // Skip website items already covered by an existing Gradescope item.
-  const coveredWebsiteIds = websiteItemsCoveredByGradescope(
+  const coveredWebsiteIds = inCourseZone(zoned, () => websiteItemsCoveredByGradescope(
     existingCourseDocs,
     imported.assignments.filter(assignment => assignment.source === 'website'),
-  );
+    outsideTermChecker(zoned.course_website_term || zoned.term, zoned.course_website_url),
+  ));
+  // A website item's ID includes its address, which changes once the site links the work.
+  // One of the same name, due the same day, is the item already here.
+  const nameAndDay = item => `${String(item.assignment_name ?? item.title).trim().toLowerCase()}|${inCourseZone(zoned, () => dueDay(item.due))}`;
+  const websiteDocs = courseDocs.filter(doc => doc.data().source === 'website' && doc.data().due);
+  for (const assignment of imported.assignments) {
+    const id = String(assignment.id);
+    if (assignment.source !== 'website' || !assignment.due || existingIds.has(id) || coveredWebsiteIds.has(id)) continue;
+    const same = websiteDocs.filter(doc => nameAndDay(doc.data()) === nameAndDay(assignment));
+    if (same.length === 1) coveredWebsiteIds.set(id, [String(same[0].data().assignment_id)]);
+  }
   const syncedAt = new Date().toISOString();
-  await recordWebsiteSources(courseDocs, imported.assignments, coveredWebsiteIds);
+  await recordWebsiteSources(
+    zoned, courseDocs, new Set(publishedDocs.map(doc => doc.id)), imported.assignments, coveredWebsiteIds,
+  );
+  const foundResourceCount = await suggestResources(
+    publishedDocs, imported.assignments, coveredWebsiteIds, imported.resources_finished !== false,
+  );
   const incoming = imported.assignments
     .filter(assignment => !existingIds.has(String(assignment.id)))
     .filter(assignment => !coveredWebsiteIds.has(String(assignment.id)));
@@ -996,6 +1227,7 @@ async function syncInstructorCourse(db, uid, courseDoc, metadata, imported, { re
       source: assignment.source || 'gradescope',
       resources: Array.isArray(assignment.resources) ? assignment.resources : [],
       ...combinedFields(assignment),
+      ...dateSources(assignment),
       review_reasons: Array.isArray(assignment.review_reasons) ? assignment.review_reasons : [],
       synced_at: syncedAt,
     }));
@@ -1025,13 +1257,19 @@ async function syncInstructorCourse(db, uid, courseDoc, metadata, imported, { re
     new_assignments: newAssignments,
     // What this sync found that was not already waiting for review.
     newly_found_count: newAssignments.filter(item => !replacedSignatures.has(reviewSignature(item))).length,
+    // Links waiting for the instructor's OK on assignments already published.
+    found_resource_count: foundResourceCount,
   };
 }
 
-export async function listInstructorCourses(db, uid) {
-  const courseSnapshot = await db.collection('instructor_courses')
+/** An instructor's courses with their assignments; onlyCourseIds: just those of them. */
+export async function listInstructorCourses(db, uid, onlyCourseIds = null) {
+  const allCourses = await db.collection('instructor_courses')
     .where('owner_uid', '==', uid)
     .get();
+  const courseSnapshot = {
+    docs: allCourses.docs.filter(doc => !onlyCourseIds || onlyCourseIds.has(doc.data().course_id)),
+  };
   const assignmentSnapshot = await db.collection('instructor_course_assignments')
     .where('owner_uid', '==', uid)
     .get();
@@ -1061,7 +1299,7 @@ export async function listInstructorCourses(db, uid) {
     const course = doc.data();
     const reviewDocs = reviewDocsByCourse.get(course.course_id);
     if (!reviewDocs?.length) continue;
-    const merged = await mergeStagedDuplicates(db, course, reviewDocs);
+    const merged = await mergeStagedDuplicates(db, course, reviewDocs, assignmentsByCourse.get(course.course_id));
     pendingAssignmentsByCourse.set(course.course_id, merged);
     if (merged.length !== reviewDocs.length) {
       await db.collection('instructor_courses').doc(doc.id)
@@ -1108,6 +1346,38 @@ export async function listInstructorCourses(db, uid) {
   }).sort((a, b) => a.course_name.localeCompare(b.course_name));
 }
 
+/**
+ * Every course the user works on: their own, then those they are on the staff of, each
+ * with my_role ("owner", "co_instructor" or "ta").
+ */
+async function listCoursesFor(db, auth, { approved, staffOf }) {
+  const roles = new Map(); // owner's uid -> course ID -> role
+  for (const { owner_uid: owner, course_id: courseId, role } of staffOf) {
+    if (owner === auth.uid) continue;
+    if (!roles.has(owner)) roles.set(owner, new Map());
+    roles.get(owner).set(courseId, role);
+  }
+  const lists = await Promise.all([
+    approved ? listInstructorCourses(db, auth.uid).then(own => own.map(course => ({ ...course, my_role: 'owner' }))) : [],
+    ...[...roles].map(async ([owner, courses]) =>
+      (await listInstructorCourses(db, owner, new Set(courses.keys())))
+        .map(course => ({ ...course, my_role: courses.get(course.course_id) }))),
+  ]);
+  return lists.flat().sort((a, b) => a.course_name.localeCompare(b.course_name));
+}
+
+/**
+ * The user's way into a course: { ownerUid, role }, or null if they have none. `access`
+ * is what instructorAccess found; someone no longer on the instructor list keeps only
+ * the courses they are on the staff of.
+ */
+export async function courseAccess(db, auth, { approved, staffOf }, courseId) {
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(courseId)) return { ownerUid: auth.uid, role: 'owner' }; // refused as invalid later
+  const staff = staffOf.find(entry => entry.course_id === courseId && entry.owner_uid !== auth.uid);
+  if (approved && (!staff || await findOwnedCourse(db, auth.uid, courseId))) return { ownerUid: auth.uid, role: 'owner' };
+  return staff ? { ownerUid: staff.owner_uid, role: staff.role } : null;
+}
+
 async function deleteInstructorCourse(db, uid, courseId) {
   const courseDoc = await findOwnedCourse(db, uid, courseId);
   if (!courseDoc) return null;
@@ -1123,6 +1393,7 @@ async function deleteInstructorCourse(db, uid, courseId) {
       .get();
     relatedDocs.push(...snapshot.docs.filter(doc => doc.data().course_id === courseId));
   }
+  relatedDocs.push(...await coursePeopleDocs(db, courseDoc.id));
 
   await removeCourseFromStudents(db, courseDoc.data().course_code);
   const docsToDelete = [...relatedDocs, courseDoc];
@@ -1132,6 +1403,7 @@ async function deleteInstructorCourse(db, uid, courseId) {
     await batch.commit();
   }
   await releaseGradescopeId(db, courseDoc.data().gradescope_course_id, courseDoc.id);
+  await releaseCode(db, courseDoc.data().course_code, courseDoc.id);
 
   return { course_id: courseId, course_name: courseDoc.data().course_name };
 }
@@ -1177,26 +1449,35 @@ export default async function handler(req, res, deps = {}) {
 
   try {
     const db = dbFactory();
-    // Checked on every request: approved (INSTRUCTOR_EMAILS) and role instructor.
-    const accessError = await instructorAccessError(db, auth);
-    if (accessError) return res.status(403).json({ error: accessError });
+    // Checked on every request: on the instructor list or a course's staff, and role instructor.
+    const access = await instructorAccess(db, auth);
+    if (access.error) return res.status(403).json({ error: access.error });
 
     // Published items go to the records students and reminders read (deadlines,
     // assignment_resources), so run this after anything changes them.
+    let ownerUid = auth.uid; // whose course the request is about; set below
     const publishToStudents = async courseId => {
-      const courseDoc = await findOwnedCourse(db, auth.uid, courseId);
+      const courseDoc = await findOwnedCourse(db, ownerUid, courseId);
       if (courseDoc?.data().status !== 'finalized') return null;
       return publishCourseToStudents(db, courseDoc);
     };
-    // The course's Gradescope students go to class_roster, which sets each
-    // student's course_code the same way the Google Sheet roster does, and their
+    // The course's Gradescope students go to class_roster, which adds the course
+    // to each student's course_codes the same way the Google Sheet roster does, and their
     // submissions go to assignment_submissions, so submitted work gets no more
-    // reminders. A failure here never undoes the change the instructor made.
+    // reminders. Before the course is published they are only listed for its staff.
+    // A failure here never undoes the change the instructor made.
     const syncRoster = async courseId => {
-      const courseDoc = await findOwnedCourse(db, auth.uid, courseId);
+      const courseDoc = await findOwnedCourse(db, ownerUid, courseId);
       const course = courseDoc?.data();
-      if (!course || course.status !== 'finalized' || !course.gradescope_course_id) return null;
+      if (!course) return null;
       try {
+        if (course.status !== 'finalized') {
+          return course.gradescope_course_id ? await saveWaitingRoster(db, courseDoc, runImportRoster) : null;
+        }
+        if (!course.gradescope_course_id) {
+          await addManualStudentsToRoster(db, courseDoc);
+          return null;
+        }
         return await refreshCourseRoster(db, courseDoc, runImportRoster);
       } catch (error) {
         console.error('Syncing the Gradescope roster failed:', error);
@@ -1205,20 +1486,28 @@ export default async function handler(req, res, deps = {}) {
     };
 
     if (req.method === 'GET') {
-      // Items saved before types existed are typed by their names.
-      const typed = items => (items || []).map(item => ({
-        ...item,
+      // Items saved before types existed are typed by their names, and each shows the
+      // release date its course uses.
+      const typed = (items, course) => (items || []).map(item => ({
+        ...withCourseRelease(item, course),
         category: assignmentTypeFor(item.assignment_name, item.category),
+        ...(Array.isArray(item.merged_versions) ? {
+          merged_versions: item.merged_versions.map(version => ({
+            ...withCourseRelease(version, course),
+            category: assignmentTypeFor(version.assignment_name, version.category || version.type),
+          })),
+        } : {}),
       }));
-      const courses = (await listInstructorCourses(db, auth.uid)).map(course => ({
+      const courses = (await listCoursesFor(db, auth, access)).map(course => ({
         ...course,
-        assignments: typed(course.assignments),
-        pending_assignments: typed(course.pending_assignments),
-        new_assignments: typed(course.new_assignments),
+        assignments: typed(course.assignments, course),
+        pending_assignments: typed(course.pending_assignments, course),
+        new_assignments: typed(course.new_assignments, course),
       }));
       return res.status(200).json({
         success: true,
         courses,
+        can_create_courses: access.approved,
         assignment_types: assignmentTypes().map(({ id, name }) => ({ id, name })),
       });
     }
@@ -1230,13 +1519,29 @@ export default async function handler(req, res, deps = {}) {
       return res.status(400).json({ error: 'Request body must be valid JSON' });
     }
 
+    // Whose course this is: the user's own, or one they are on the staff of, which is
+    // stored under its creator's uid. (A POST's course_id is a Gradescope ID.)
+    if (req.method !== 'POST' && body?.course_id) {
+      const found = await courseAccess(db, auth, access, String(body.course_id).trim());
+      if (!found) return res.status(404).json({ error: 'Course not found.' });
+      const archives = req.method === 'PUT' && ['archive', 'unarchive'].includes(body.action);
+      if ((req.method === 'DELETE' || archives) && !runsCourse(found.role)) {
+        return res.status(403).json({
+          error: `TAs can’t ${archives ? 'archive or restore' : 'delete'} a course. Ask one of its instructors.`,
+        });
+      }
+      ownerUid = found.ownerUid;
+    } else if (req.method === 'POST' && !access.approved) {
+      return res.status(403).json({ error: 'Your account can work on courses you were added to, but can’t create one yet.' });
+    }
+
     if (req.method === 'DELETE') {
       const courseId = String(body?.course_id || '').trim();
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(courseId)) {
         return res.status(400).json({ error: 'A valid course ID is required to delete a course.' });
       }
       try {
-        const course = await deleteInstructorCourse(db, auth.uid, courseId);
+        const course = await deleteInstructorCourse(db, ownerUid, courseId);
         if (!course) return res.status(404).json({ error: 'Course not found.' });
         return res.status(200).json({ success: true, course });
       } catch (error) {
@@ -1252,7 +1557,7 @@ export default async function handler(req, res, deps = {}) {
       }
       try {
         const archived = body.action === 'archive';
-        const course = await setInstructorCourseArchived(db, auth.uid, courseId, archived);
+        const course = await setInstructorCourseArchived(db, ownerUid, courseId, archived);
         if (!course) return res.status(404).json({ error: 'Course not found.' });
         return res.status(200).json({ success: true, course });
       } catch (error) {
@@ -1277,7 +1582,10 @@ export default async function handler(req, res, deps = {}) {
         success: true,
         course_code: code,
         available: !inUse,
-        ...(inUse ? { error: courseCodeTakenMessage(code) } : {}),
+        ...(inUse ? {
+          error: courseCodeTakenMessage(code),
+          suggested: await freeCodeLike(db, code, String(body?.term || '').trim().slice(0, 80)),
+        } : {}),
       });
     }
 
@@ -1286,13 +1594,10 @@ export default async function handler(req, res, deps = {}) {
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(courseId)) {
         return res.status(400).json({ error: 'A valid course ID is required to sync its students.' });
       }
-      const courseDoc = await findOwnedCourse(db, auth.uid, courseId);
+      const courseDoc = await findOwnedCourse(db, ownerUid, courseId);
       if (!courseDoc) return res.status(404).json({ error: 'Course not found.' });
       if (!courseDoc.data().gradescope_course_id) {
         return res.status(400).json({ error: 'Add a Gradescope Course ID before syncing students.' });
-      }
-      if (courseDoc.data().status !== 'finalized') {
-        return res.status(400).json({ error: 'Finish reviewing the course’s assignments before syncing students.' });
       }
       const roster = await syncRoster(courseId);
       if (roster?.error) return res.status(502).json({ error: roster.error });
@@ -1305,7 +1610,7 @@ export default async function handler(req, res, deps = {}) {
         return res.status(400).json({ error: 'A valid course ID is required to sync its assignment sources.' });
       }
       try {
-        const courseDoc = await findOwnedCourse(db, auth.uid, courseId);
+        const courseDoc = await findOwnedCourse(db, ownerUid, courseId);
         if (!courseDoc) return res.status(404).json({ error: 'Course not found.' });
         const course = courseDoc.data();
         const gradescopeCourseId = course.gradescope_course_id;
@@ -1328,13 +1633,14 @@ export default async function handler(req, res, deps = {}) {
         }
 
         // Combine website items into matching Gradescope items.
-        const combinedAssignments = combineSourceAssignments(
+        const combinedAssignments = inCourseZone(course, () => combineSourceAssignments(
           gradescopeImport.assignments,
           websiteImport.assignments,
-        );
+          outsideTermChecker(websiteImport.website_term || course.term, courseWebsiteUrl),
+        ));
         const syncedAt = new Date().toISOString();
         const metadata = {
-          owner_uid: auth.uid,
+          owner_uid: ownerUid,
           course_id: courseId,
           course_name: course.course_name,
           term: course.term || '',
@@ -1347,17 +1653,19 @@ export default async function handler(req, res, deps = {}) {
           course_website_pages_skipped: websiteImport.pages_skipped || 0,
           course_website_candidates_reviewed: websiteImport.candidates_reviewed,
           course_website_term: websiteImport.website_term || null,
+          website_resources_finished: websiteImport.resources_finished !== false,
         };
         savingProgress();
         const updatedCourse = await syncInstructorCourse(
           db,
-          auth.uid,
+          ownerUid,
           courseDoc,
           metadata,
           {
             course_id: gradescopeCourseId,
             course_url: gradescopeImport.course_url || metadata.course_url,
             assignments: combinedAssignments,
+            resources_finished: websiteImport.resources_finished,
           },
           { refreshSources: ['gradescope', 'website'] },
         );
@@ -1386,7 +1694,7 @@ export default async function handler(req, res, deps = {}) {
         return res.status(400).json({ error: 'A valid course ID is required to sync Gradescope.' });
       }
       try {
-        const courseDoc = await findOwnedCourse(db, auth.uid, courseId);
+        const courseDoc = await findOwnedCourse(db, ownerUid, courseId);
         if (!courseDoc) return res.status(404).json({ error: 'Course not found.' });
         const course = courseDoc.data();
         const gradescopeCourseId = course.gradescope_course_id;
@@ -1402,7 +1710,7 @@ export default async function handler(req, res, deps = {}) {
         }
 
         const metadata = {
-          owner_uid: auth.uid,
+          owner_uid: ownerUid,
           course_id: courseId,
           course_name: course.course_name,
           term: course.term || '',
@@ -1413,7 +1721,7 @@ export default async function handler(req, res, deps = {}) {
         };
         savingProgress();
         const updatedCourse = await syncInstructorCourse(
-          db, auth.uid, courseDoc, metadata, imported, { refreshSources: ['gradescope'] },
+          db, ownerUid, courseDoc, metadata, imported, { refreshSources: ['gradescope'] },
         );
         await publishToStudents(courseId);
         const roster = await syncRoster(courseId);
@@ -1437,7 +1745,7 @@ export default async function handler(req, res, deps = {}) {
         return res.status(400).json({ error: 'A valid course ID is required to sync its website.' });
       }
       try {
-        const courseDoc = await findOwnedCourse(db, auth.uid, courseId);
+        const courseDoc = await findOwnedCourse(db, ownerUid, courseId);
         if (!courseDoc) return res.status(404).json({ error: 'Course not found.' });
         const course = courseDoc.data();
         const courseWebsiteUrl = parseCourseWebsiteUrl(course.course_website_url || '');
@@ -1451,7 +1759,7 @@ export default async function handler(req, res, deps = {}) {
         }
         const syncedAt = new Date().toISOString();
         const metadata = {
-          owner_uid: auth.uid,
+          owner_uid: ownerUid,
           course_id: courseId,
           course_name: course.course_name,
           term: course.term || '',
@@ -1464,11 +1772,12 @@ export default async function handler(req, res, deps = {}) {
           course_website_pages_skipped: imported.pages_skipped || 0,
           course_website_candidates_reviewed: imported.candidates_reviewed,
           course_website_term: imported.website_term || null,
+          website_resources_finished: imported.resources_finished !== false,
         };
         savingProgress();
         const updatedCourse = await syncInstructorCourse(
           db,
-          auth.uid,
+          ownerUid,
           courseDoc,
           metadata,
           { ...imported, course_id: course.gradescope_course_id || null },
@@ -1494,17 +1803,23 @@ export default async function handler(req, res, deps = {}) {
     if (req.method === 'PUT' && body?.action === 'add_assignment') {
       const courseId = String(body?.course_id || '').trim();
       const assignmentName = String(body?.assignment_name || '').trim();
-      const due = String(body?.due || '').trim();
+      const due = parseDueInput(body?.due);
       const resources = body?.resources === undefined ? [] : parseAssignmentResources(body.resources);
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(courseId) ||
           !assignmentName || assignmentName.length > 200 ||
-          !/^\d{4}-\d{2}-\d{2}$/.test(due) ||
+          !due ||
           resources === null) {
         return res.status(400).json({ error: 'A valid course, assignment name, and due date are required.' });
       }
+      const release = parseReleaseInput(body?.release, due);
+      if (release.error) return res.status(400).json({ error: release.error });
+      if (body?.timezone && !validTimeZone(body.timezone)) {
+        return res.status(400).json({ error: 'Choose a time zone from the list.' });
+      }
       try {
         const assignment = await addInstructorCourseAssignment(
-          db, auth.uid, courseId, assignmentName, due, resources, validCategory(body?.category),
+          db, ownerUid, courseId, assignmentName, due, resources, validCategory(body?.category), release.value || null,
+          validTimeZone(body?.timezone),
         );
         if (!assignment) return res.status(404).json({ error: 'Course not found.' });
         await publishToStudents(courseId);
@@ -1523,7 +1838,7 @@ export default async function handler(req, res, deps = {}) {
         return res.status(400).json({ error: 'A valid course and assignment ID are required.' });
       }
       try {
-        const result = await removeInstructorCourseAssignment(db, auth.uid, courseId, assignmentId);
+        const result = await removeInstructorCourseAssignment(db, ownerUid, courseId, assignmentId);
         if (!result) return res.status(404).json({ error: 'Course not found.' });
         if (!result.removed) return res.status(404).json({ error: 'Assignment not found.' });
         await publishToStudents(courseId);
@@ -1541,29 +1856,37 @@ export default async function handler(req, res, deps = {}) {
       const courseId = String(body?.course_id || '').trim();
       const assignmentId = String(body?.assignment_id || '').trim();
       const assignmentName = String(body?.assignment_name || '').trim();
-      const due = String(body?.due || '').trim();
+      const due = parseDueInput(body?.due);
       const resources = body?.resources === undefined ? undefined : parseAssignmentResources(body.resources);
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(courseId) ||
           !/^[A-Za-z0-9_-]{1,128}(#v\d{1,4})?$/.test(assignmentId) ||
           !assignmentName || assignmentName.length > 200 ||
-          !/^\d{4}-\d{2}-\d{2}$/.test(due) ||
+          !due ||
           resources === null) {
         return res.status(400).json({ error: 'A valid course, assignment name, and due date are required.' });
+      }
+      const release = parseReleaseInput(body?.release, due);
+      if (release.error) return res.status(400).json({ error: release.error });
+      if (body?.timezone && !validTimeZone(body.timezone)) {
+        return res.status(400).json({ error: 'Choose a time zone from the list.' });
       }
       try {
         const updates = {
           assignment_name: assignmentName,
-          due: due || null,
+          due,
         };
         const category = validCategory(body?.category);
         if (category) updates.category = category;
+        if (release.value !== undefined) Object.assign(updates, { release: release.value, release_edited: true });
+        // Empty: back to the course's own time zone.
+        if (body?.timezone !== undefined) updates.timezone = body.timezone || null;
         if (resources !== undefined) updates.resources = resources;
         const collectionOverride = body?.action === 'update_synced_assignment'
           ? 'instructor_course_assignment_reviews'
           : null;
         const result = await updateInstructorCourseAssignment(
           db,
-          auth.uid,
+          ownerUid,
           courseId,
           assignmentId,
           updates,
@@ -1579,6 +1902,64 @@ export default async function handler(req, res, deps = {}) {
       }
     }
 
+    // The type menu on each assignment row: changes the type and nothing else.
+    if (req.method === 'PUT' && body?.action === 'update_assignment_type') {
+      const courseId = String(body?.course_id || '').trim();
+      const assignmentId = String(body?.assignment_id || '').trim();
+      const category = validCategory(body?.category);
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(courseId) ||
+          !/^[A-Za-z0-9_-]{1,128}(#v\d{1,4})?$/.test(assignmentId) || !category) {
+        return res.status(400).json({ error: 'A valid course, assignment, and type are required.' });
+      }
+      try {
+        const inReview = body?.in_review === true;
+        const result = await updateInstructorCourseAssignment(
+          db, ownerUid, courseId, assignmentId, { category },
+          inReview ? 'instructor_course_assignment_reviews' : null, { keepNotes: true },
+        );
+        if (!result) return res.status(404).json({ error: 'Course not found.' });
+        if (result.notFound) return res.status(404).json({ error: 'Assignment not found.' });
+        if (!inReview) await publishToStudents(courseId);
+        return res.status(200).json({ success: true, category });
+      } catch (error) {
+        console.error('Updating an assignment type failed:', error);
+        return res.status(500).json({ error: 'Could not update the assignment type.' });
+      }
+    }
+
+    // "Use" or "Dismiss" on a suggested release date. Either way it is now the
+    // instructor's own answer, so a later sync doesn't suggest one again.
+    if (req.method === 'PUT' && body?.action === 'answer_release_suggestion') {
+      const courseId = String(body?.course_id || '').trim();
+      const assignmentId = String(body?.assignment_id || '').trim();
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(courseId) || !/^[A-Za-z0-9_-]{1,128}$/.test(assignmentId) ||
+          typeof body?.accept !== 'boolean') {
+        return res.status(400).json({ error: 'A valid course, assignment, and answer are required.' });
+      }
+      try {
+        const collection = body?.in_review === true
+          ? 'instructor_course_assignment_reviews' : 'instructor_course_assignments';
+        const courseDoc = await findOwnedCourse(db, ownerUid, courseId);
+        if (!courseDoc) return res.status(404).json({ error: 'Course not found.' });
+        const assignmentDoc = await findCourseAssignmentDoc(db, ownerUid, courseId, collection, assignmentId);
+        if (!assignmentDoc) return res.status(404).json({ error: 'Assignment not found.' });
+        // The saved suggestion is what gets used, and only the one the instructor was shown.
+        const suggestion = withCourseRelease(assignmentDoc.data(), courseDoc.data()).release_suggestion;
+        if (!suggestion || suggestion.date !== body?.release) {
+          return res.status(409).json({ error: 'This suggestion has changed. Refresh the page and try again.' });
+        }
+        const release = body.accept ? suggestion.date : null;
+        await updateInstructorCourseAssignment(
+          db, ownerUid, courseId, assignmentId, { release, release_edited: true }, collection, { keepNotes: true },
+        );
+        if (body?.in_review !== true) await publishToStudents(courseId);
+        return res.status(200).json({ success: true, release });
+      } catch (error) {
+        console.error('Answering a suggested release date failed:', error);
+        return res.status(500).json({ error: 'Could not save the release date.' });
+      }
+    }
+
     if (req.method === 'PUT' && body?.action === 'review_synced_assignments') {
       const courseId = String(body?.course_id || '').trim();
       const approvedIds = body?.approved_assignment_ids;
@@ -1588,7 +1969,7 @@ export default async function handler(req, res, deps = {}) {
         return res.status(400).json({ error: 'A valid course and approved assignment list are required.' });
       }
       try {
-        const result = await reviewSyncedAssignments(db, auth.uid, courseId, approvedIds);
+        const result = await reviewSyncedAssignments(db, ownerUid, courseId, approvedIds);
         if (!result) return res.status(404).json({ error: 'Course not found.' });
         if (result.invalid) return res.status(400).json({ error: 'The review list contains an unknown assignment.' });
         if (result.undated) {
@@ -1602,6 +1983,28 @@ export default async function handler(req, res, deps = {}) {
       }
     }
 
+    // The box above a course's assignments: links a sync found for published ones.
+    if (req.method === 'PUT' && body?.action === 'review_found_resources') {
+      const courseId = String(body?.course_id || '').trim();
+      const approved = body?.approved_resources;
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(courseId) || !Array.isArray(approved) ||
+          approved.some(item => typeof item?.assignment_id !== 'string' ||
+            !Array.isArray(item.links) || item.links.some(link => typeof link !== 'string'))) {
+        return res.status(400).json({ error: 'A valid course and approved resource list are required.' });
+      }
+      try {
+        const result = await reviewFoundResources(
+          db, ownerUid, courseId, new Map(approved.map(item => [item.assignment_id, item.links])),
+        );
+        if (!result) return res.status(404).json({ error: 'Course not found.' });
+        if (result.added_count) await publishToStudents(courseId);
+        return res.status(200).json({ success: true, course: result });
+      } catch (error) {
+        console.error('Reviewing found resources failed:', error);
+        return res.status(500).json({ error: 'Could not save the resources.' });
+      }
+    }
+
     if (req.method === 'PUT' && body?.action === 'finalize') {
       const courseId = String(body?.course_id || '').trim();
       const approvedAssignmentIds = body?.approved_assignment_ids;
@@ -1610,7 +2013,7 @@ export default async function handler(req, res, deps = {}) {
         return res.status(400).json({ error: 'A valid course ID and approved assignment list are required.' });
       }
       try {
-        const course = await finalizeReviewedCourse(db, auth.uid, courseId, approvedAssignmentIds);
+        const course = await finalizeReviewedCourse(db, ownerUid, courseId, approvedAssignmentIds);
         if (!course) return res.status(404).json({ error: 'Course review not found.' });
         if (course.undated) {
           return res.status(400).json({ error: `Add a due date to “${course.undated}” before adding it, or leave it unchecked.` });
@@ -1630,6 +2033,10 @@ export default async function handler(req, res, deps = {}) {
       return res.status(400).json({ error: 'Enter a course name (up to 120 characters); term must be within 80 characters.' });
     }
 
+    if (body?.timezone !== undefined && !validTimeZone(body.timezone)) {
+      return res.status(400).json({ error: 'Choose a time zone from the list.' });
+    }
+
     if (req.method === 'PUT') {
       const courseId = String(body?.course_id || '').trim();
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(courseId)) {
@@ -1637,7 +2044,7 @@ export default async function handler(req, res, deps = {}) {
       }
 
       const snapshot = await db.collection('instructor_courses')
-        .where('owner_uid', '==', auth.uid)
+        .where('owner_uid', '==', ownerUid)
         .where('course_id', '==', courseId)
         .get();
       const existingCourse = snapshot.docs[0];
@@ -1703,18 +2110,21 @@ export default async function handler(req, res, deps = {}) {
         imported = {
           course_id: gradescopeCourseId,
           course_url: gradescopeImport?.course_url || '',
-          assignments: combineSourceAssignments(
+          assignments: inCourseZone({ ...existingCourseData, ...courseOptions(body) }, () => combineSourceAssignments(
             gradescopeImport?.assignments || [],
             websiteImport?.assignments || [],
-          ),
+            outsideTermChecker(websiteImport?.website_term || term, courseWebsiteUrl),
+          )),
+          resources_finished: websiteImport?.resources_finished,
         };
       }
 
       const metadata = {
-        owner_uid: auth.uid,
+        owner_uid: ownerUid,
         course_id: courseId,
         course_name: courseName,
         term,
+        ...courseOptions(body),
         gradescope_course_id: gradescopeCourseId,
         gradescope_url: imported?.course_url ||
           (gradescopeCourseId ? `https://www.gradescope.com/courses/${gradescopeCourseId}` : '') ||
@@ -1728,6 +2138,7 @@ export default async function handler(req, res, deps = {}) {
           course_website_pages_skipped: websiteImport.pages_skipped || 0,
           course_website_candidates_reviewed: websiteImport.candidates_reviewed,
           course_website_term: websiteImport.website_term || null,
+          website_resources_finished: websiteImport.resources_finished !== false,
         } : {}),
       };
       // The query above ran before the (slow) import; the claim settles a race.
@@ -1738,7 +2149,7 @@ export default async function handler(req, res, deps = {}) {
       let updatedCourse;
       try {
         updatedCourse = imported
-          ? await syncInstructorCourse(db, auth.uid, existingCourse, metadata, imported)
+          ? await syncInstructorCourse(db, ownerUid, existingCourse, metadata, imported)
           : { ...existingCourse.data(), ...metadata };
         if (!imported) {
           await db.collection('instructor_courses').doc(existingCourse.id).set(metadata, { merge: true });
@@ -1793,7 +2204,7 @@ export default async function handler(req, res, deps = {}) {
       return res.status(400).json({ error: 'Enter a valid course website URL beginning with http:// or https://.' });
     }
     const gradescopeOwner = await courseUsingGradescopeId(db, gradescopeCourseId);
-    if (gradescopeOwner) return gradescopeInUseResponse(res);
+    if (gradescopeOwner && !duplicateGradescopeIdAllowed()) return gradescopeInUseResponse(res);
     let imported;
     let websiteImport = null;
     try {
@@ -1842,7 +2253,9 @@ export default async function handler(req, res, deps = {}) {
     if (websiteImport) {
       imported = {
         ...imported,
-        assignments: combineSourceAssignments(imported.assignments, websiteImport.assignments),
+        assignments: inCourseZone(body, () => combineSourceAssignments(
+          imported.assignments, websiteImport.assignments, outsideTermChecker(websiteImport.website_term || term, courseWebsiteUrl),
+        )),
       };
     }
 
@@ -1852,7 +2265,8 @@ export default async function handler(req, res, deps = {}) {
     let courseCode;
     try {
       // The query above ran before the (slow) import; the claim settles a race.
-      if (claimedGradescopeId && !await claimGradescopeId(db, claimedGradescopeId, courseDocId)) {
+      if (claimedGradescopeId && !await claimGradescopeId(db, claimedGradescopeId, courseDocId) &&
+          !duplicateGradescopeIdAllowed()) {
         return gradescopeInUseResponse(res);
       }
       if (requestedCourseCode) {
@@ -1870,12 +2284,14 @@ export default async function handler(req, res, deps = {}) {
       return res.status(500).json({ error: 'Could not save the imported course' });
     }
 
+    let course;
     try {
       const metadata = {
         course_key: courseKey,
         course_code: courseCode,
         course_name: courseName,
         term,
+        ...courseOptions(body),
         gradescope_url: imported.course_url ||
           (imported.course_id ? `https://www.gradescope.com/courses/${imported.course_id}` : ''),
         course_website_url: courseWebsiteUrl,
@@ -1885,16 +2301,22 @@ export default async function handler(req, res, deps = {}) {
           course_website_pages_skipped: websiteImport.pages_skipped || 0,
           course_website_candidates_reviewed: websiteImport.candidates_reviewed,
           course_website_term: websiteImport.website_term || null,
+          website_resources_finished: websiteImport.resources_finished !== false,
         } : {}),
       };
       savingProgress();
-      const course = await stageImportedCourse(db, auth.uid, imported, metadata);
-      return res.status(200).json({ success: true, course });
+      course = await stageImportedCourse(db, auth.uid, imported, metadata);
     } catch (error) {
       console.error('Saving instructor course failed:', error);
       await releaseGradescopeId(db, claimedGradescopeId, courseDocId).catch(() => {});
       return res.status(500).json({ error: 'Could not save the imported course' });
     }
+    // The course is saved; its student list is a bonus that must not fail it.
+    const roster = await syncRoster(course.course_id).catch(error => {
+      console.error('Listing the new course’s students failed:', error);
+      return null;
+    });
+    return res.status(200).json({ success: true, course, roster });
   } catch (error) {
     console.error('Instructor courses request failed:', error);
     return res.status(500).json({ error: 'Could not load instructor courses' });

@@ -8,6 +8,8 @@
     { "id": "midterm", "name": "Midterm", "label": "Midterms", "keywords": ["midterm"] },
     { "id": "postterm", "name": "Postterm", "label": "Postterms", "keywords": ["postterm"] },
     { "id": "exam", "name": "Exam", "label": "Exams", "keywords": ["final", "exam"] },
+    { "id": "survey", "name": "Survey", "label": "Surveys", "keywords": ["survey"] },
+    { "id": "vitamin", "name": "Vitamin", "label": "Vitamins", "keywords": ["vitamin"] },
     { "id": "other", "name": "Other", "label": "Other", "keywords": [] }
   ],
   "courses": {
