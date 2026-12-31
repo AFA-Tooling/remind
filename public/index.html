@@ -1810,7 +1810,7 @@
         const link = course => {
           const href = `/my-courses?course_id=${encodeURIComponent(course.course_id)}`;
           const name = course.term ? `${course.course_name} (${course.term})` : course.course_name;
-          const needsReview = course.status === 'pending_review' || course.new_assignments?.length;
+          const needsReview = course.pending_assignments?.length || course.new_assignments?.length;
           return `<li><a href="${escHtml(href)}">${escHtml(name)}${needsReview ? '<span class="instructor-course-tab-status">Review</span>' : ''}</a></li>`;
         };
         const current = courses.filter(course => !course.archived);

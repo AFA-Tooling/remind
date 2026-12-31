@@ -85,7 +85,7 @@ async function loadPage(t, courseData = course(), { failSaves = false, saving = 
   });
   t.after(() => window.close());
   const $ = selector => window.document.querySelector(selector);
-  await waitFor(() => $('#instructor-course-detail .instructor-assignment-row'), 'the course to load');
+  await waitFor(() => $('#instructor-course-detail .instructor-course-sync-status'), 'the course to load');
   const pick = (menu, value) => {
     menu.value = value;
     menu.dispatchEvent(new window.Event('change', { bubbles: true }));
@@ -873,4 +873,25 @@ test('the announcement names the course, can be edited, and is copied as it stan
   assert.deepEqual(copied, [box.value]);
   page.window.document.dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Escape' }));
   assert.equal(modal.classList.contains('active'), false);
+});
+
+test('a new course with nothing to review just says so, also after its last item is deleted', async t => {
+  const saysNothingFound = page => {
+    assert.match(page.$('#instructor-course-detail').textContent, /No assignments found for this course\./);
+    for (const gone of ['.instructor-new-assignment-review', '[data-finalize-course]', '[data-discard-review]']) assert.equal(page.$(gone), null);
+    assert.doesNotMatch(page.$('.instructor-course-tab').textContent, /Review/);
+    assert.doesNotMatch(page.$('.instructor-course-sync-status').textContent, /Awaiting/);
+  };
+  const review = pending_assignments => course({ status: 'pending_review', gradescope_course_id: '42', assignments: [], pending_assignments });
+  saysNothingFound(await loadPage(t, review([])));
+
+  const page = await loadPage(t, review([item('1', 'Homework 1', '2026-09-08', 'homework')]));
+  assert.ok(page.$('[data-finalize-course]'));
+  assert.ok(page.$('[data-discard-review]'));
+  assert.match(page.$('.instructor-course-tab').textContent, /Review/);
+  assert.match(page.$('.instructor-course-sync-status').textContent, /Awaiting Assignment Review/);
+  page.$('[data-delete-assignment="1"]').click();
+  page.$('#instructor-course-confirm-submit').click();
+  await waitFor(() => !page.$('[data-finalize-course]'), 'the item to go');
+  saysNothingFound(page);
 });
